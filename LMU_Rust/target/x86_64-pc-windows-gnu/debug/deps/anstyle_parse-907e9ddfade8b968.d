@@ -1,0 +1,9 @@
+/home/geoffrey/Desktop/Projects/Pitwall-LMU/LMU_Rust/target/x86_64-pc-windows-gnu/debug/deps/anstyle_parse-907e9ddfade8b968.d: /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs
+
+/home/geoffrey/Desktop/Projects/Pitwall-LMU/LMU_Rust/target/x86_64-pc-windows-gnu/debug/deps/libanstyle_parse-907e9ddfade8b968.rmeta: /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs /home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs
+
+/home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs:
+/home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs:
+/home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs:
+/home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs:
+/home/geoffrey/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs:

@@ -1,0 +1,8 @@
+syntax = "proto3";
+package messages;
+
+message Info {
+  uint32 id = 1;
+  string text = 2;
+  double value = 3;
+}

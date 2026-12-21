@@ -1,0 +1,1 @@
+{"rustc":11835527281324007204,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[4117180004252714665,"build_script_build",false,4542445497200925888]],"local":[{"RerunIfChanged":{"output":"debug/build/LMU_Rust-e198e56b1a4c3a6f/output","paths":["proto/message.proto"]}}],"rustflags":[],"config":0,"compile_kind":0}
