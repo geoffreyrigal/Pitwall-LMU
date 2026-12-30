@@ -451,7 +451,7 @@ impl Mapping {
     fn open(name: &str, _size: usize) -> std::io::Result<Self> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            format!("{name} : la mémoire partagée rF2 n'existe que sous Windows"),
+            format!("{name}: rF2 shared memory only exists on Windows"),
         ))
     }
 

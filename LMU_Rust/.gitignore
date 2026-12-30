@@ -1,0 +1,5 @@
+target/
+# Fabriqués par build-installer.ps1
+installer/cloudflared.exe
+installer/rFactor2SharedMemoryMapPlugin64.dll
+dist/

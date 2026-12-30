@@ -1,96 +1,9 @@
 #![allow(non_snake_case)]
 
-use std::{
-    sync::{Mutex, atomic::AtomicBool},
-    thread::JoinHandle,
-};
-
 use anyhow::Context;
-// `sys.path.append(".../pyRfactor2SharedMemory")` + `from sharedMemoryAPI import SimInfoAPI`
-use lmu_rust::rf2::{
-    SimInfoAPI, cbytestring, players_driver_num, players_telemetry_num, rF2Extended, rF2Scoring,
-    rF2ScoringInfo, rF2Telemetry, rF2VehicleScoring, rF2VehicleTelemetry,
-};
-
-// `os.chdir(project_path)` n'est pas repris : en Rust l'exécutable est dans
-// `target/`, le chemin des fichiers statiques sera donné au serveur web.
-
-// ───────────────────────────── Serveur web ─────────────────────────────
-
-// `app = Flask(__name__, static_folder="static")` et `CORS(app)` : le serveur
-// sera créé avec ses routes (lignes 611+ du Python).
-
-/// `script_running`
-pub static SCRIPT_RUNNING: AtomicBool = AtomicBool::new(false);
-/// `script_thread`
-pub static SCRIPT_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-
-// ───────────────────────────── Variables globales ─────────────────────────────
-
-/// En Python, `cars`, `t`, `s`, `e` et `scoring_info` sont des vues directes
-/// sur la mémoire du jeu. Ici, `Donnees::lire` copie les buffers d'un coup ;
-/// il faut l'appeler à chaque fois qu'on veut des valeurs à jour.
-pub struct Donnees {
-    pub scor: Box<rF2Scoring>,
-    pub tele: Box<rF2Telemetry>,
-    pub ext: Box<rF2Extended>,
-    joueur: Option<usize>,
-    joueur_tele: Option<usize>,
-}
-
-impl Donnees {
-    pub fn lire(info: &SimInfoAPI) -> Self {
-        let scor = info.Rf2Scor();
-        let tele = info.Rf2Tele();
-        let ext = info.Rf2Ext();
-        let joueur = players_driver_num(&scor);
-        let joueur_tele = players_telemetry_num(&scor, &tele);
-        Self { scor, tele, ext, joueur, joueur_tele }
-    }
-
-    /// `cars = info.Rf2Scor.mVehicles` (limité aux voitures présentes)
-    pub fn cars(&self) -> &[rF2VehicleScoring] {
-        let n = usize::try_from(self.scor.mScoringInfo.mNumVehicles).unwrap_or(0);
-        &self.scor.mVehicles[..n.min(self.scor.mVehicles.len())]
-    }
-
-    /// `t = info.playersVehicleTelemetry()` (`None` si pas de joueur en piste)
-    pub fn t(&self) -> Option<&rF2VehicleTelemetry> {
-        self.joueur_tele.map(|i| &self.tele.mVehicles[i])
-    }
-
-    /// `s = info.playersVehicleScoring()` (`None` si pas de joueur en piste)
-    pub fn s(&self) -> Option<&rF2VehicleScoring> {
-        self.joueur.map(|i| &self.scor.mVehicles[i])
-    }
-
-    /// `e = info.Rf2Ext`
-    pub fn e(&self) -> &rF2Extended {
-        &self.ext
-    }
-
-    /// `scoring_info = info.Rf2Scor.mScoringInfo`
-    pub fn scoring_info(&self) -> &rF2ScoringInfo {
-        &self.scor.mScoringInfo
-    }
-}
-
-pub const CLASSEMENTS: [&str; 4] = ["GT3", "LMP3", "LMP2", "Hyper"];
-pub const ERROR_CODE: [&str; 4] = [
-    "Plugins not connected",
-    "Too many Govee requests",
-    "Uknown flag",
-    "Error during getting data",
-];
-
-/// `current_flag` / `previous_flag`
-#[derive(Default)]
-pub struct Drapeaux {
-    pub current_flag: String,
-    pub previous_flag: String,
-}
-
-pub const GRAVITY: f64 = 9.81;
+use lmu_rust::donnees::Donnees;
+use lmu_rust::lmu::{Joueur, MemoireLmu};
+use lmu_rust::rf2::{SimInfoAPI, cbytestring};
 
 // ───────────────────────────── Test ─────────────────────────────
 
@@ -100,7 +13,7 @@ fn main() -> anyhow::Result<()> {
     let (msg, ok) = info.versionCheck();
     println!("{}", msg.trim());
     if !ok {
-        anyhow::bail!("{}", ERROR_CODE[0]);
+        anyhow::bail!("Plugins not connected");
     }
 
     let d = Donnees::lire(&info);
@@ -122,6 +35,41 @@ fn main() -> anyhow::Result<()> {
                 cbytestring(&s.mDriverName),
                 cbytestring(&s.mVehicleClass),
             );
+
+            // Vérifie qu'on lit bien la télémétrie de la voiture du joueur.
+            let (id_scor, id_tele) = (s.mID, t.mID);
+            let nb_tele = d.tele.mNumVehicles;
+            println!(
+                "mID scoring = {id_scor} | mID télémétrie = {id_tele} | voitures en télémétrie = {nb_tele} | véhicule télémétrie = {}",
+                cbytestring(&t.mVehicleName),
+            );
+
+            // Valeurs brutes des roues, sans conversion.
+            for (nom, roue) in ["AVG", "AVD", "ARG", "ARD"].iter().zip(t.mWheels) {
+                let temp = roue.mTemperature;
+                let interieur = roue.mTireInnerLayerTemperature;
+                let (carcasse, pression, usure) =
+                    (roue.mTireCarcassTemperature, roue.mPressure, roue.mWear);
+                let (frein, pression_frein, charge) =
+                    (roue.mBrakeTemp, roue.mBrakePressure, roue.mTireLoad);
+                println!(
+                    "{nom} : temp {temp:?} | couche int. {interieur:?} | carcasse {carcasse:.1} | pression {pression:.1} | usure {usure:.4} | frein {frein:.1} | pression frein {pression_frein:.3} | charge {charge:.0}"
+                );
+            }
+
+            // Réglages du volant, depuis la mémoire propre à LMU
+            let nom = t.mVehicleName;
+            let joueur = Joueur { id: id_tele, nom_vehicule: &nom };
+            match MemoireLmu::ouvrir() {
+                Ok(mut lmu) => {
+                    match lmu.electronique(joueur) {
+                        Some(e) => println!("Mémoire LMU : {e:#?}"),
+                        None => println!("Mémoire LMU : voiture du joueur introuvable à l'endroit prévu"),
+                    }
+                    print!("{}", lmu.diagnostic(joueur));
+                }
+                Err(e) => println!("Mémoire LMU indisponible : {e}"),
+            }
         }
         _ => println!("Aucun joueur en piste"),
     }

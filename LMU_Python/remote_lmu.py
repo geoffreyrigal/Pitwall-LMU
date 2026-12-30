@@ -1,4 +1,4 @@
-bib = ["sys", "time", "flask", "flask_cors", "math", "numpy", "threading", "requests", "psutil"]
+bib = ["sys", "time", "flask", "flask_cors", "math", "numpy", "threading", "psutil"]
 try:
     import os
     import subprocess
@@ -30,18 +30,8 @@ import math
 import numpy as np
 import os
 import threading
-import requests
 
 os.chdir(project_path)
-API_KEY = "c21f29f8-5d60-44dc-920a-984bee09df9a"
-DEVICE = "08:03:D0:C9:07:0C:1F:BE"
-BASE_URL = "https://developer-api.govee.com/v1"
-MODEL = "H6008"
-HEADERS = {
-    "Govee-API-Key": API_KEY,
-    "Content-Type": "application/json"
-}
-
 app = Flask(__name__, static_folder="static")
 CORS(app)
 script_running = False
@@ -59,7 +49,6 @@ scoring_info = info.Rf2Scor.mScoringInfo
 classements = ["GT3", "LMP3", "LMP2", "Hyper"]
 error_code = [
     "Plugins not connected",
-    "Too many Govee requests",
     "Uknown flag",
     "Error during getting data"
     ]
@@ -67,32 +56,6 @@ error_code = [
 current_flag = ""
 previous_flag = ""
 GRAVITY = 9.81
-
-################################# Govee Function #################################
-"""
-These functions are used to control the Govee bulb by the color of the flag
-"""
-def send_command(name, value):
-    payload = {
-        "device": DEVICE,
-        "model": MODEL,
-        "cmd": {
-            "name": name,
-            "value": value
-        }
-    }
-    response = requests.put(f"{BASE_URL}/devices/control", json=payload, headers=HEADERS)
-    return response.status_code, response.text
-
-def power(on: bool):
-    return send_command("turn", "on" if on else "off")
-power(True)
-
-def set_color(r: int, g: int, b: int):
-    return send_command("color", {"r": r, "g": g, "b": b})
-
-def set_brightness(level: int):
-    return send_command("brightness", level)
 
 ################################# Usefull Function #################################
 
@@ -130,62 +93,25 @@ def is_superior_class(my_class, other_class):
 
 def get_flag():
     """
-    Get and return the current phase or flag (Yellow flag is fucked up), then send the right color to my bulb
+    Get and return the current phase or flag (Yellow flag is fucked up)
     """
     global current_flag, previous_flag
     if scoring_info.mGamePhase == 0:
         current_flag = "Waiting..."
-        if not current_flag == previous_flag:
-            status, text = set_color(255, 0, 255)
-            if status == 421:
-                print("WARNING - " + error_code[1]) 
-            previous_flag = current_flag
-        return current_flag
-    
     elif s.mFinishStatus == 3:
         current_flag = "DSQ"
-        if not current_flag == previous_flag:
-            status, text = set_color(255, 255, 255)
-            time.sleep(1)
-            status, text = set_color(0, 0, 0)
-            if status == 421:
-                print("WARNING - " + error_code[1]) 
-            previous_flag = current_flag
-        return current_flag
-
     elif s.mFlag == 0:
         current_flag = "GREEN"
-        if not current_flag == previous_flag:
-            status, text = set_color(0, 0, 0)
-            if status == 421:
-                print("WARNING - " + error_code[1]) 
-            previous_flag = current_flag
-        return current_flag
-        
     elif scoring_info.mGamePhase == 7:
         current_flag = "FYC"
-        if not current_flag == previous_flag:
-            status, text = set_color(255, 255, 0)
-            if status == 421:
-                print("WARNING - " + error_code[1]) 
-            previous_flag = current_flag
-        return current_flag
-
     elif s.mFlag == 6:
         current_flag = "BLUE"
-        if not current_flag == previous_flag:
-            status, text = set_color(0, 0, 255)
-            if status == 421:
-                print("WARNING - " + error_code[1]) 
-            previous_flag = current_flag
-        return current_flag
-
     else:
-        if not current_flag == previous_flag:
-            current_flag = s.mFlag
-            print("WARNING - " + error_code[2])
-            previous_flag = current_flag
-        return current_flag
+        current_flag = s.mFlag
+        if current_flag != previous_flag:
+            print("WARNING - " + error_code[1])
+    previous_flag = current_flag
+    return current_flag
     
 
 ################################# Collect Data #################################
