@@ -80,6 +80,13 @@ mod champ {
     pub const ECART_VOITURE_DERRIERE: usize = 784;
     pub const ECART_PLACE_DEVANT: usize = 788;
     pub const ECART_PLACE_DERRIERE: usize = 792;
+    pub const MODELE: usize = 796; // char mVehicleModel[30]
+    pub const TAILLE_MODELE: usize = 30;
+    // Après mVehicleClass, mVehicleChampionship et mExpansion[20] :
+    // TelemWheelV01 mWheel[4] (avant gauche, avant droit, arrière gauche, arrière droit)
+    pub const ROUES: usize = 848;
+    pub const TAILLE_ROUE: usize = 260; // sizeof(TelemWheelV01) : 4 × 260 = 1888 - 848
+    pub const GOMME_ROUE: usize = 240; // unsigned char mCompoundIndex, dans TelemWheelV01
 }
 
 /// Un réglage et son maximum (max = 0 : la voiture n'a pas ce réglage).
@@ -157,8 +164,9 @@ impl Course {
             let p = 10f64.powi(n);
             if x.is_finite() { json!((x * p).round() / p) } else { Value::Null }
         };
-        // Écart : 0 (ou moins) = pas de voiture
-        let ecart = |x: f32| if x > 0.0 { nombre(f64::from(x), 2) } else { Value::Null };
+        // Écart en secondes, toujours positif : le jeu donne ceux de devant en
+        // négatif. 0 = pas de voiture.
+        let ecart = |x: f32| if x != 0.0 { nombre(f64::from(x.abs()), 2) } else { Value::Null };
         let par_point = self.limites_pas_par_point;
         let points = |pas: u8| {
             if par_point > 0 { nombre(f64::from(pas) / f64::from(par_point), 1) } else { json!(pas) }
@@ -287,6 +295,40 @@ fn reglages(t: &[u8]) -> Electronique {
     }
 }
 
+/// Ce que la mémoire de LMU dit de chaque voiture, en plus de la mémoire rF2.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoitureLmu {
+    /// Modèle (`mVehicleModel`, ex. « Ferrari 296 GT3 »), vide si inconnu
+    pub modele: String,
+    /// Gomme de chaque roue (`mCompoundIndex` : index dans les gommes de la
+    /// voiture), avant gauche, avant droit, arrière gauche, arrière droit
+    pub gommes: [u8; 4],
+}
+
+/// Modèle et gommes de chaque voiture, par nom de voiture (`mVehicleName`,
+/// le même que dans la mémoire rF2).
+fn voitures(partie: &[u8]) -> std::collections::HashMap<String, VoitureLmu> {
+    let mut voitures = std::collections::HashMap::new();
+    if partie.len() < TAILLE_PARTIE {
+        return voitures;
+    }
+    for i in 0..NB_VOITURES_MAX {
+        let debut = TELEM_INFO + i * TAILLE_TELEM;
+        let t = &partie[debut..debut + TAILLE_TELEM];
+        let nom = texte_c(&t[champ::NOM..champ::NOM + champ::TAILLE_NOM]);
+        if nom.is_empty() {
+            continue;
+        }
+        let modele = texte_c(&t[champ::MODELE..champ::MODELE + champ::TAILLE_MODELE]);
+        let gommes = std::array::from_fn(|r| t[champ::ROUES + r * champ::TAILLE_ROUE + champ::GOMME_ROUE]);
+        voitures.insert(
+            String::from_utf8_lossy(nom).into_owned(),
+            VoitureLmu { modele: String::from_utf8_lossy(modele).trim().to_owned(), gommes },
+        );
+    }
+    voitures
+}
+
 /// Vue en lecture seule sur `LMU_Data`.
 pub struct MemoireLmu {
     #[cfg(windows)]
@@ -355,6 +397,12 @@ impl MemoireLmu {
         Some(LectureLmu { electronique: reglages(t), course: course(t, &self.scoring) })
     }
 
+    /// Modèle et gommes de chaque voiture, par nom de voiture (voir [`voitures`]).
+    pub fn voitures(&mut self) -> std::collections::HashMap<String, VoitureLmu> {
+        self.copier();
+        voitures(&self.copie)
+    }
+
     /// Diagnostic : où se trouve vraiment la voiture du joueur dans `LMU_Data`.
     /// Cherche son nom dans toute la mémoire et, pour chaque endroit trouvé,
     /// affiche ce qu'on lirait en le prenant pour le début d'une télémétrie
@@ -366,34 +414,34 @@ impl MemoireLmu {
         let partie = &tout[TELEMETRIE..];
         let _ = writeln!(
             sortie,
-            "En-tête télémétrie (attendu en {TELEMETRIE}) : actives {} | index joueur {} | joueur a une voiture {}",
+            "Telemetry header (expected at {TELEMETRIE}): active {} | player index {} | player has vehicle {}",
             partie[NB_ACTIFS], partie[INDEX_JOUEUR], partie[JOUEUR_A_VOITURE]
         );
         let nom = texte_c(joueur.nom_vehicule);
         if nom.is_empty() {
-            return sortie + "Nom du véhicule vide dans la mémoire rF2\n";
+            return sortie + "Vehicle name empty in rF2 shared memory\n";
         }
         let f64_a = |pos: usize| {
             tout.get(pos..pos + 8).map(|o| f64::from_le_bytes(o.try_into().unwrap()))
         };
         let trouves: Vec<usize> = tout.windows(nom.len()).enumerate()
             .filter(|(_, w)| *w == nom).map(|(i, _)| i).collect();
-        let _ = writeln!(sortie, "Nom \"{}\" trouvé {} fois :", String::from_utf8_lossy(nom), trouves.len());
+        let _ = writeln!(sortie, "Name \"{}\" found {} times:", String::from_utf8_lossy(nom), trouves.len());
         for pos in trouves.iter().take(12) {
             let debut = pos.wrapping_sub(champ::NOM);
-            let mut ligne = format!("  en {pos}");
+            let mut ligne = format!("  at {pos}");
             if debut >= TELEMETRIE + TELEM_INFO {
                 let rel = debut - TELEMETRIE - TELEM_INFO;
-                let _ = write!(ligne, " (télémétrie n° {:.2})", rel as f64 / TAILLE_TELEM as f64);
+                let _ = write!(ligne, " (telemetry #{:.2})", rel as f64 / TAILLE_TELEM as f64);
             }
             let _ = write!(
                 ligne,
-                " | régime {:?} | carburant {:?}",
+                " | rpm {:?} | fuel {:?}",
                 f64_a(debut.wrapping_add(champ::REGIME)),
                 f64_a(debut.wrapping_add(champ::CARBURANT)),
             );
             if let Some(reglages) = tout.get(debut.wrapping_add(744)..debut.wrapping_add(800)) {
-                let _ = write!(ligne, "\n      octets 744..800 : {reglages:?}");
+                let _ = write!(ligne, "\n      bytes 744..800: {reglages:?}");
             }
             sortie.push_str(&ligne);
             sortie.push('\n');
@@ -468,12 +516,32 @@ mod tests {
     }
 
     #[test]
+    fn modele_et_gommes_par_voiture() {
+        // Les roues finissent pile à la fin de la télémétrie
+        assert_eq!(champ::ROUES + 4 * champ::TAILLE_ROUE, TAILLE_TELEM);
+        let mut partie = vec![0u8; TAILLE_PARTIE];
+        let t = TELEM_INFO + 3 * TAILLE_TELEM;
+        partie[t + champ::NOM..t + champ::NOM + 9].copy_from_slice(b"Perso #12");
+        partie[t + champ::MODELE..t + champ::MODELE + 11].copy_from_slice(b"Ferrari 296");
+        for (r, g) in [0u8, 0, 1, 1].into_iter().enumerate() {
+            partie[t + champ::ROUES + r * champ::TAILLE_ROUE + champ::GOMME_ROUE] = g;
+        }
+        let v = voitures(&partie);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v["Perso #12"].modele, "Ferrari 296");
+        assert_eq!(v["Perso #12"].gommes, [0, 0, 1, 1]);
+    }
+
+    #[test]
     fn infos_de_course() {
         let mut t = vec![0u8; TAILLE_TELEM];
         t[champ::DELTA_MEILLEUR..champ::DELTA_MEILLEUR + 8].copy_from_slice(&(-0.3456f64).to_le_bytes());
         t[champ::TOUR_INVALIDE] = 1;
         t[champ::ECART_VOITURE_DEVANT..champ::ECART_VOITURE_DEVANT + 4]
             .copy_from_slice(&1.234f32.to_le_bytes());
+        // Devant : le jeu donne l'écart en négatif
+        t[champ::ECART_PLACE_DEVANT..champ::ECART_PLACE_DEVANT + 4]
+            .copy_from_slice(&(-0.876f32).to_le_bytes());
         t[champ::LIMITES_PISTE] = 6;
         let mut scoring = [0u8; TAILLE_SCORING];
         scoring[..4].copy_from_slice(&754.6f32.to_le_bytes());
@@ -484,6 +552,7 @@ mod tests {
         assert_eq!(j["deltaBest"], json!(-0.346));
         assert_eq!(j["lapInvalidated"], json!(true));
         assert_eq!(j["gapCarAhead"], json!(1.23));
+        assert_eq!(j["gapPlaceAhead"], json!(0.88));
         assert_eq!(j["gapCarBehind"], Value::Null); // 0 : pas de voiture
         assert_eq!(j["trackLimitPoints"], json!(3.0));
         assert_eq!(j["trackLimitPointsPerPenalty"], json!(6.0));

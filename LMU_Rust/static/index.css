@@ -4,7 +4,7 @@ body {
   color: #eee;
   margin: 0;
   padding: 0;
-  background-image: url("/static/bg_alpine.jpg");
+  /* Fond choisi dans le menu « Background » (script.js) */
   background-size: cover;
   background-repeat: no-repeat;
   background-attachment: fixed;
@@ -406,16 +406,18 @@ td {
   height: clamp(140px, 22vh, 240px);
 }
 
+/* Forces G : le titre au-dessus, le graphique dans sa propre zone de 300 px
+   (avant, titre + graphique faisaient 300 px : le cadre se coupait trop tôt) */
 .force_part {
-    position: relative; 
-    height: 300px;
-    width: 100%;
+  width: 100%;
 }
 
-.currentTires {
-  display: flex;
-  justify-content: space-around;
+.force-chart {
+  position: relative;
+  width: 100%;
+  height: 300px;
 }
+
 
 .inputs_category {
   display: flex;
@@ -1172,6 +1174,274 @@ input:disabled {
 .tyre-wet     { --tyre: #3fa9f5; }
 .tyre-unknown { --tyre: #8a8a8a; }
 
+/* Classement : gomme de chaque roue, 4 ronds en carré (avant en haut),
+   puis l'usure moyenne si le jeu la donne */
+.tyre-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tyre-life { font-size: 0.8em; font-weight: 700; }
+/* Vie des pneus : 100 % = neuf */
+.life-ok { color: #2ecc71; }   /* 100 à 30 % */
+.life-mid { color: #ffb84d; }  /* 30 à 20 % : orange clair */
+.life-low { color: #ff1a1a; }  /* sous 20 % : rouge vif */
+.strategy-life { flex: 0 0 auto; min-width: 3em; text-align: right; }
+.strategy-stints .tyre-cell { flex: 0 0 auto; }
+.tyre-quad {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 14px);
+  gap: 2px;
+  vertical-align: middle;
+}
+.tyre-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--tyre);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 7px;
+  font-weight: 700;
+  color: var(--tyre);
+  background: #111;
+}
+
 .tyre-badge[class*="tyre-"] { border-color: var(--tyre); }
 .stint-bar[class*="tyre-"],
 .tyre-end[class*="tyre-"] { background-color: var(--tyre); }
+
+/* Session Data : boutons d'export */
+.export-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+}
+
+.export-box h2 {
+  margin: 0;
+}
+
+/* Menu du fond d'écran, à côté des onglets */
+.bg-select {
+  /* Séparé des onglets : c'est un réglage, pas une page */
+  margin-left: 40px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 5px;
+  background-color: #444;
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85em;
+}
+
+.bg-select:hover {
+  background-color: #5f7280;
+}
+
+/* Version du site : petit badge toujours visible, en bas à droite */
+.site-version {
+  position: fixed;
+  right: 10px;
+  bottom: 8px;
+  z-index: 900;
+  padding: 3px 10px;
+  border-radius: 10px;
+  background: rgba(20, 20, 20, 0.75);
+  color: #bbb;
+  font-size: 0.75em;
+  pointer-events: none;
+}
+
+/* ─────────────────────────── Téléphone ─────────────────────────── */
+/* Interface dédiée (mobile.js) : cachée sur PC ; sur écran étroit, elle
+   remplace toute la page PC. */
+.m-app { display: none; }
+
+@media (max-width: 760px) {
+  .fixed-head, .flag-box, .page-section { display: none !important; }
+  body { margin-top: 0 !important; background-image: none !important; background-color: #0d0f12 !important; }
+
+  .m-app {
+    display: block;
+    --m-card: #181b21;
+    --m-line: #262a33;
+    --m-text: #e8eaed;
+    --m-dim: #8b919c;
+    --m-accent: #3ba3ff;
+    color: var(--m-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Barre du haut */
+  .m-top {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(13, 15, 18, 0.92);
+    backdrop-filter: blur(10px);
+    padding-top: env(safe-area-inset-top);
+    border-bottom: 1px solid var(--m-line);
+  }
+  .m-flag {
+    text-align: center; font-weight: 800; letter-spacing: 0.12em; font-size: 0.8em;
+    padding: 6px; background: #444; color: #fff; transition: background 0.3s;
+  }
+  .m-session { display: flex; align-items: baseline; gap: 10px; padding: 8px 14px; }
+  .m-session:empty { display: none; }
+  .m-session-name { font-weight: 700; }
+  .m-session-track { color: var(--m-dim); font-size: 0.85em; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .m-session-time { font-weight: 700; font-size: 1.15em; }
+
+  /* Contenu */
+  .m-content { padding: 12px 12px 0; }
+  /* Sous le contenu, au-dessus de la barre d'onglets */
+  .site-version {
+    position: static; display: block; text-align: center; background: none;
+    color: #5d636d; padding: 6px 0 calc(80px + env(safe-area-inset-bottom));
+  }
+  .m-card {
+    background: var(--m-card); border: 1px solid var(--m-line); border-radius: 16px;
+    padding: 14px 16px; margin-bottom: 12px;
+  }
+  .m-card h3 {
+    margin: 0 0 10px; font-size: 0.72em; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--m-dim);
+  }
+  .m-empty { text-align: center; color: var(--m-dim); padding: 40px 10px; line-height: 1.6; }
+  .m-note { margin: 10px 0 0; font-size: 0.75em; color: var(--m-dim); }
+
+  .m-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .m-row-3 { grid-template-columns: repeat(3, 1fr); }
+  .m-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  .m-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .m-label { font-size: 0.72em; color: var(--m-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+  .m-value { font-size: 1.45em; font-weight: 700; }
+  .m-value small, .m-value-sm small { font-size: 0.6em; font-weight: 500; color: var(--m-dim); margin-left: 2px; }
+  .m-value-sm { font-size: 1.1em; font-weight: 700; }
+  .m-detail { font-size: 0.8em; color: var(--m-dim); }
+  .m-grid .m-stat { background: #20242c; border-radius: 12px; padding: 10px 12px; }
+
+  .m-good { color: #2ecc71; }
+  .m-bad { color: #ff5c5c; }
+  .m-warn .m-value { color: #f5a623; }
+  .m-alert .m-value { color: #ff5c5c; }
+  .m-on .m-value { color: var(--m-accent); }
+
+  /* Course */
+  .m-hero { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .m-pos { font-size: 3.2em; font-weight: 800; line-height: 1; }
+  .m-hero-right { text-align: right; }
+  .m-hero-right .m-value { font-size: 1.8em; }
+  .m-delta { font-size: 3em; font-weight: 800; text-align: center; margin: 4px 0 14px; line-height: 1; }
+  .m-banner {
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-weight: 700; text-align: center;
+  }
+  .m-banner-bad { background: #ff5c5c; color: #fff; }
+  .m-banner-ahead { background: rgba(59, 163, 255, 0.15); color: #8fc9ff; border: 1px solid rgba(59, 163, 255, 0.4); }
+  .m-banner-behind { background: rgba(245, 166, 35, 0.15); color: #ffc66b; border: 1px solid rgba(245, 166, 35, 0.4); }
+
+  .m-gauge { height: 8px; background: #2a2f38; border-radius: 4px; overflow: hidden; margin: 6px 0 12px; }
+  .m-gauge > div { height: 100%; border-radius: 4px; transition: width 0.4s; }
+  .m-gauge-line { display: flex; justify-content: space-between; align-items: baseline; }
+
+  /* Classement */
+  .m-toggle { display: flex; background: var(--m-card); border: 1px solid var(--m-line); border-radius: 12px; padding: 4px; margin-bottom: 10px; }
+  .m-toggle button {
+    flex: 1; border: 0; background: none; color: var(--m-dim); font: inherit; font-weight: 600;
+    padding: 9px; border-radius: 9px;
+  }
+  .m-toggle button.active { background: var(--m-accent); color: #fff; }
+  .m-lb-head { display: flex; justify-content: space-between; font-size: 0.7em; color: var(--m-dim); text-transform: uppercase; padding: 0 6px 6px; }
+  .m-lb { background: var(--m-card); border: 1px solid var(--m-line); border-radius: 16px; overflow: hidden; }
+  .m-lb-row {
+    display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+    border-bottom: 1px solid var(--m-line); border-left: 4px solid #555;
+  }
+  .m-lb-row:last-child { border-bottom: 0; }
+  .m-lb-row.lb-hyper { border-left-color: rgb(220, 60, 60); }
+  .m-lb-row.lb-lmp2 { border-left-color: rgb(60, 120, 230); }
+  .m-lb-row.lb-gt3 { border-left-color: rgb(50, 180, 90); }
+  .m-lb-row.lb-gte { border-left-color: rgb(240, 150, 30); }
+  .m-lb-row.lb-innovative { border-left-color: rgb(160, 160, 160); }
+  .m-lb-me { background: rgba(59, 163, 255, 0.14); }
+  .m-lb-pos { display: flex; flex-direction: column; align-items: center; width: 30px; flex: 0 0 auto; }
+  .m-lb-pos span { font-size: 1.3em; font-weight: 800; }
+  .m-lb-pos small { font-size: 0.65em; color: var(--m-dim); }
+  .m-lb-main { flex: 1; min-width: 0; }
+  .m-lb-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .m-lb-sub { font-size: 0.78em; color: var(--m-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .m-lb-side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: 0 0 auto; }
+  .m-lb-gap { font-weight: 700; }
+  .m-lb-ve { display: flex; align-items: center; gap: 5px; font-size: 0.72em; color: var(--m-dim); }
+  .m-lb-ve .m-gauge { width: 36px; height: 5px; margin: 0; }
+  .m-you { background: var(--m-accent); color: #fff; font-size: 0.75em; padding: 2px 8px; border-radius: 6px; }
+
+  /* Voiture */
+  .m-tile { background: #20242c; border-radius: 12px; padding: 10px 12px 2px; }
+  .m-tile .m-gauge { height: 5px; margin: 6px 0 8px; }
+  .m-tile-active { box-shadow: inset 0 0 0 2px #f5a623; }
+
+  /* Pneus */
+  .m-tyres { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .m-tyre { background: #20242c; border-radius: 14px; padding: 12px; }
+  .m-tyre-flat { box-shadow: inset 0 0 0 2px #ff5c5c; }
+  .m-tyre-head { display: flex; justify-content: space-between; font-size: 0.85em; color: var(--m-dim); }
+  .m-tyre-wear { font-size: 1.7em; font-weight: 800; margin-top: 4px; }
+  .m-tyre-wear small { font-size: 0.45em; color: var(--m-dim); font-weight: 500; margin-left: 3px; }
+  .m-tyre .m-gauge { margin: 4px 0 10px; }
+  .m-tyre-line { display: flex; justify-content: space-between; font-size: 0.85em; padding: 3px 0; }
+  .m-tyre-line span { color: var(--m-dim); }
+  .m-tyre-line small { color: var(--m-dim); font-weight: 500; }
+  .m-tyre-band { display: flex; justify-content: space-between; margin-top: 8px; font-size: 0.75em; }
+  .m-tyre-band span { flex: 1; text-align: center; background: #2a2f38; margin: 0 1px; padding: 3px 0; }
+  .m-tyre-band span:first-child { border-radius: 6px 0 0 6px; }
+  .m-tyre-band span:last-child { border-radius: 0 6px 6px 0; }
+
+  /* Météo */
+  .m-sky { display: flex; align-items: center; gap: 12px; font-size: 1.1em; font-weight: 600; margin-bottom: 12px; }
+  .m-sky .sky-icon { width: 52px; height: 52px; }
+  .m-forecast { display: flex; gap: 8px; overflow-x: auto; margin: 0 -4px; padding: 0 4px 4px; }
+  .m-fc {
+    flex: 1 0 70px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    background: #20242c; border-radius: 12px; padding: 10px 6px;
+  }
+  .m-fc small { color: var(--m-dim); font-size: 0.72em; }
+  .m-fc .sky-icon { width: 36px; height: 36px; }
+  .m-fc-rain { font-size: 0.8em; color: #8fc9ff; }
+  .m-fc-past { opacity: 0.4; }
+
+  /* Barre d'onglets */
+  .m-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    display: flex; background: rgba(17, 19, 23, 0.95); backdrop-filter: blur(10px);
+    border-top: 1px solid var(--m-line); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .m-nav button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    background: none; border: 0; color: var(--m-dim); font: inherit; font-size: 0.68em; font-weight: 600;
+    padding: 8px 0 10px;
+  }
+  .m-nav .m-ico { font-size: 1.7em; line-height: 1.1; }
+  .m-nav button.active { color: var(--m-accent); }
+}
+
+/* Tire Data : vie, pression, crevaison (un tableau simple) */
+.tire-status-block { margin-top: 25px; text-align: center; }
+.tire-status-table { border-collapse: collapse; margin: 0 auto; width: auto; min-width: 460px; }
+.tire-status-table th, .tire-status-table td { padding: 6px 14px; text-align: left; }
+.tire-status-table thead th { color: #999; font-size: 0.85em; font-weight: 600; border-bottom: 1px solid #444; }
+.tire-status-table tbody tr + tr td { border-top: 1px solid #2c2c2c; }
+.tire-status-num { font-variant-numeric: tabular-nums; font-weight: 700; text-align: right !important; }
+/* Fond de la barre bien visible : on voit ce que le pneu a déjà perdu */
+.tire-status-bar { width: 160px; height: 8px; background: #4a4a4a; border-radius: 4px; overflow: hidden; }
+.tire-status-bar > div { height: 100%; background: currentColor; }
+.tire-status-ok { color: #777; }
+.tire-status-flat td { color: #ff5c5c; font-weight: 700; }
+.tire-status-average td { border-top: 1px solid #555 !important; color: #bbb; }
+
+/* Température à surveiller en course : la carcasse */
+.tire-temp-table .temp-watch { color: #ff5c5c; font-weight: 700; }

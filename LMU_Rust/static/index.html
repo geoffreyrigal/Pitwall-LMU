@@ -1,7 +1,9 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111317">
   <title>LMU Live Telemetry</title>
   <link rel="stylesheet" href="/static/index.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
@@ -18,6 +20,22 @@
       <p id="token_error" class="token-error"></p>
     </form>
   </div>
+  <!-- Interface téléphone (mobile.js) : remplace la page PC sur écran étroit -->
+  <div id="m_app" class="m-app">
+    <header class="m-top">
+      <div id="m_flag" class="m-flag">CONNECTING…</div>
+      <div id="m_session" class="m-session"></div>
+    </header>
+    <main id="m_content" class="m-content"></main>
+    <nav class="m-nav">
+      <button data-tab="race"><span class="m-ico">◎</span>Race</button>
+      <button data-tab="board"><span class="m-ico">☰</span>Board</button>
+      <button data-tab="car"><span class="m-ico">⚙</span>Car</button>
+      <button data-tab="tyres"><span class="m-ico">◍</span>Tyres</button>
+      <button data-tab="weather"><span class="m-ico">☁</span>Weather</button>
+    </nav>
+  </div>
+
   <div class="fixed-head">
     <div class="left_head_side">
       <h1>LMU Telemetry Dashboard</h1>
@@ -27,6 +45,10 @@
         <button onclick="showPage('data')" id="btn_data" class="page-button">Driver Data</button>
         <button onclick="showPage('tire')" id="btn_tire" class="page-button">Tire Data</button>
         <button onclick="showPage('session')" id="btn_session" class="page-button">Session Data</button>
+        <select id="bg_select" class="bg-select" title="Background image (add yours in static/img/backgrounds)">
+          <option value="uni:black">Uni Black</option>
+          <option value="uni:white">Uni White</option>
+        </select>
       </div>
     </div>
     <div class="right_head_side">
@@ -45,22 +67,23 @@
 
     <div class="container">
       <div class="leaderboard">
-        <h2>Classement</h2>
+        <h2>Leaderboard</h2>
         <div id="leaderboard_gaps" class="leaderboard-gaps"></div>
         <table id="leaderboard">
           <thead>
             <tr>
               <th>Pos</th>
-              <th>Pilote</th>
+              <th>Driver</th>
               <th>Category</th>
-              <th>Vehicule</th>
+              <th title="Car model (full entry name on hover)">Model</th>
+              <th title="Tyres fitted on each wheel (front on top, left on the left)">Tyres</th>
               <th>Lap</th>
               <th>Leader</th>
-              <th>Intervalle</th>
-              <th title="Virtual Energy">VE</th>
+              <th>Interval</th>
               <th title="Last lap time (purple: best in class, green: personal best)">Last Lap</th>
               <th title="Gap to you at the line (+ behind you, - ahead of you)">Gap to you</th>
               <th title="Gap change per lap over the last laps (green: you are gaining)">Trend</th>
+              <th title="Virtual Energy">VE</th>
             </tr>
           </thead>
           <tbody></tbody>
@@ -81,29 +104,6 @@
         </div>
       </div>
 
-      <div class="gray-box">
-        <h2>Weather, Temperatures and Wind</h2>
-        <div class="weather-groups">
-          <section class="weather-group">
-            <h3>Sky</h3>
-            <div id="weather_data" class="tiles"></div>
-          </section>
-          <section class="weather-group">
-            <h3>Temperatures</h3>
-            <div id="temperature_data" class="tiles"></div>
-          </section>
-          <section class="weather-group">
-            <h3>Track Wetness</h3>
-            <div id="wetness_data" class="tiles"></div>
-          </section>
-          <section class="weather-group">
-            <h3>Wind</h3>
-            <div id="wind_data" class="tiles"></div>
-          </section>
-        </div>
-        <h3>Forecast</h3>
-        <div id="forecast_data"></div>
-      </div>
     </div>
   </div>
 
@@ -182,7 +182,7 @@
       <div class="gray-box">
         <div class="force_part">
           <h2>Forces</h2>
-          <canvas id="chartForce"></canvas>
+          <div class="force-chart"><canvas id="chartForce"></canvas></div>
         </div>
       </div>
     </div>
@@ -209,6 +209,30 @@
     </div>
 
     <div class="gray-box">
+      <h2>Weather, Temperatures and Wind</h2>
+      <div class="weather-groups">
+        <section class="weather-group">
+          <h3>Sky</h3>
+          <div id="weather_data" class="tiles"></div>
+        </section>
+        <section class="weather-group">
+          <h3>Temperatures</h3>
+          <div id="temperature_data" class="tiles"></div>
+        </section>
+        <section class="weather-group">
+          <h3>Track Wetness</h3>
+          <div id="wetness_data" class="tiles"></div>
+        </section>
+        <section class="weather-group">
+          <h3>Wind</h3>
+          <div id="wind_data" class="tiles"></div>
+        </section>
+      </div>
+      <h3>Forecast</h3>
+      <div id="forecast_data"></div>
+    </div>
+
+    <div class="gray-box">
       <h2>Tyre Strategy &amp; Pit Stops</h2>
       <div id="strategy_chart" class="strategy-chart"></div>
       <h3>Pit stops</h3>
@@ -218,6 +242,14 @@
     <div class="gray-box">
       <h2>Incidents</h2>
       <div id="incidents_data"></div>
+    </div>
+
+    <div class="gray-box export-box">
+      <h2>Export</h2>
+      <div class="map-buttons">
+        <button id="export_laps" class="map-button" title="Every lap you completed this session, with all details">My laps (CSV)</button>
+        <button id="export_cars" class="map-button" title="Lap times, positions and pit laps of every car">All cars (CSV)</button>
+      </div>
     </div>
   </div>
 
@@ -257,7 +289,7 @@
               <th rowspan="2">Tire</th>
               <th colspan="3">Surface</th>
               <th colspan="3">Inner Layer</th>
-              <th rowspan="2">Carcass</th>
+              <th rowspan="2" class="temp-watch" title="The tire temperature to watch during the race">Carcass</th>
             </tr>
             <tr>
               <th>In</th><th>Mid</th><th>Out</th>
@@ -267,30 +299,14 @@
           <tbody id="tireTempBody"></tbody>
         </table>
       </div>
-      <div class="currentTires">
-        <div id="tireMapWear" class="tire-map">
-          <h3>Tire Wear</h3>
-          <div class="" id="average"></div>
-          <br>
-          <div class="" id="front_Left_Wear"></div>
-          <div class="" id="rear_Left_Wear"></div>
-          <div class="" id="front_Right_Wear"></div>
-          <div class="" id="rear_Right_Wear"></div>
-        </div>
-        <div id="tireMapPressure" class="tire-map">
-          <h3>Tire Pressure</h3><br><br>
-          <div class="" id="front_Left_Pressure"></div>
-          <div class="" id="front_Right_Pressure"></div>
-          <div class="" id="rear_Left_Pressure"></div>
-          <div class="" id="rear_Right_Pressure"></div>
-        </div>
-        <div id="tireMapFlat" class="tire-map">
-          <h3>Tire Flat</h3><br><br>
-          <div class="" id="front_Left_Flat"></div>
-          <div class="" id="rear_Left_Flat"></div>
-          <div class="" id="front_Right_Flat"></div>
-          <div class="" id="rear_Right_Flat"></div>
-        </div>
+      <div class="tire-status-block">
+        <h3>Life · Pressure · State</h3>
+        <table class="tire-status-table">
+          <thead>
+            <tr><th>Tire</th><th colspan="2" title="Tire life left: 100 % = new, 0 % = dead">Life</th><th>Pressure</th><th>State</th></tr>
+          </thead>
+          <tbody id="tireStatusBody"></tbody>
+        </table>
       </div>
     </div>
     <div class="gray-box">
@@ -349,6 +365,8 @@
       <canvas id="chartTire" width="1200" height="300"></canvas>
     </div>
   </div>
+  <footer class="site-version">Pitwall LMU v{{VERSION}}</footer>
   <script src="/static/script.js"></script>
+  <script src="/static/mobile.js"></script>
 </body>
 </html>

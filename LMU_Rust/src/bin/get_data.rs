@@ -9,7 +9,7 @@ use lmu_rust::rf2::{SimInfoAPI, cbytestring};
 
 /// Affiche ce qui a été lu, pour vérifier les valeurs face au script Python.
 fn main() -> anyhow::Result<()> {
-    let info = SimInfoAPI::new().context("ouverture de la mémoire partagée")?;
+    let info = SimInfoAPI::new().context("opening shared memory")?;
     let (msg, ok) = info.versionCheck();
     println!("{}", msg.trim());
     if !ok {
@@ -20,18 +20,18 @@ fn main() -> anyhow::Result<()> {
     let si = d.scoring_info();
     let (session, phase) = (si.mSession, si.mGamePhase);
     println!(
-        "Circuit : {} | session {session} | phase {phase} | {} voitures",
+        "Track: {} | session {session} | phase {phase} | {} cars",
         cbytestring(&si.mTrackName),
         d.cars().len()
     );
-    println!("Session démarrée : {}", d.e().mSessionStarted != 0);
+    println!("Session started: {}", d.e().mSessionStarted != 0);
 
     match (d.s(), d.t()) {
         (Some(s), Some(t)) => {
             let (place, flag) = (s.mPlace, s.mFlag);
             let (gear, rpm, fuel) = (t.mGear, t.mEngineRPM, t.mFuel);
             println!(
-                "Joueur : {} ({}) | P{place} | drapeau {flag} | rapport {gear} | {rpm:.0} tr/min | {fuel:.1} L",
+                "Player: {} ({}) | P{place} | flag {flag} | gear {gear} | {rpm:.0} rpm | {fuel:.1} L",
                 cbytestring(&s.mDriverName),
                 cbytestring(&s.mVehicleClass),
             );
@@ -40,12 +40,12 @@ fn main() -> anyhow::Result<()> {
             let (id_scor, id_tele) = (s.mID, t.mID);
             let nb_tele = d.tele.mNumVehicles;
             println!(
-                "mID scoring = {id_scor} | mID télémétrie = {id_tele} | voitures en télémétrie = {nb_tele} | véhicule télémétrie = {}",
+                "scoring mID = {id_scor} | telemetry mID = {id_tele} | cars in telemetry = {nb_tele} | telemetry vehicle = {}",
                 cbytestring(&t.mVehicleName),
             );
 
             // Valeurs brutes des roues, sans conversion.
-            for (nom, roue) in ["AVG", "AVD", "ARG", "ARD"].iter().zip(t.mWheels) {
+            for (nom, roue) in ["FL", "FR", "RL", "RR"].iter().zip(t.mWheels) {
                 let temp = roue.mTemperature;
                 let interieur = roue.mTireInnerLayerTemperature;
                 let (carcasse, pression, usure) =
@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
                 let (frein, pression_frein, charge) =
                     (roue.mBrakeTemp, roue.mBrakePressure, roue.mTireLoad);
                 println!(
-                    "{nom} : temp {temp:?} | couche int. {interieur:?} | carcasse {carcasse:.1} | pression {pression:.1} | usure {usure:.4} | frein {frein:.1} | pression frein {pression_frein:.3} | charge {charge:.0}"
+                    "{nom}: temp {temp:?} | inner layer {interieur:?} | carcass {carcasse:.1} | pressure {pression:.1} | wear {usure:.4} | brake {frein:.1} | brake pressure {pression_frein:.3} | load {charge:.0}"
                 );
             }
 
@@ -63,15 +63,15 @@ fn main() -> anyhow::Result<()> {
             match MemoireLmu::ouvrir() {
                 Ok(mut lmu) => {
                     match lmu.electronique(joueur) {
-                        Some(e) => println!("Mémoire LMU : {e:#?}"),
-                        None => println!("Mémoire LMU : voiture du joueur introuvable à l'endroit prévu"),
+                        Some(e) => println!("LMU memory: {e:#?}"),
+                        None => println!("LMU memory: player car not found at the expected place"),
                     }
                     print!("{}", lmu.diagnostic(joueur));
                 }
-                Err(e) => println!("Mémoire LMU indisponible : {e}"),
+                Err(e) => println!("LMU memory unavailable: {e}"),
             }
         }
-        _ => println!("Aucun joueur en piste"),
+        _ => println!("No player on track"),
     }
     Ok(())
 }

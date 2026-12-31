@@ -43,6 +43,7 @@ use clap::Parser;
 use lmu_rust::{
     donnees::{Donnees, jeu_lance},
     chrono::Chrono,
+    tours::{self, Tours},
     console,
     etat::{self, Suivi},
     lanceur, plugin,
@@ -61,7 +62,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 struct Site;
 
 #[derive(Parser)]
-#[command(about = "Pitwall LMU: live telemetry in the browser")]
+#[command(version, about = "Pitwall LMU: live telemetry in the browser")]
 struct Args {
     /// Listening address. Keep 127.0.0.1 behind Cloudflare Tunnel.
     #[arg(long, default_value = "127.0.0.1:50000")]
@@ -119,6 +120,15 @@ struct ApiLmu {
 }
 type Meteo = Arc<Mutex<ApiLmu>>;
 
+/// Ce qu'on enregistre pendant la séance : chronométrage de toutes les
+/// voitures et historique de tes tours (exports CSV).
+#[derive(Default)]
+struct Enregistrement {
+    chrono: Chrono,
+    tours: Tours,
+}
+type Historique = Arc<Mutex<Enregistrement>>;
+
 /// API locale de LMU (celle de l'interface du jeu).
 /// `localhost` plutôt que 127.0.0.1 : le jeu peut n'écouter qu'en IPv6 (::1).
 const URL_METEO: &str = "http://localhost:6397/rest/sessions/weather";
@@ -147,12 +157,14 @@ const TOURS_STAND: u64 = 3;
 struct AppState {
     etat: watch::Receiver<Arc<Instantane>>,
     api: Meteo,
+    historique: Historique,
     token: Option<Arc<str>>,
 }
 
 fn main() -> ExitCode {
     let mut args = Args::parse();
     console::activer();
+    console::info(format!("Pitwall LMU v{}", env!("CARGO_PKG_VERSION")));
     // Lancé par double-clic (sans --token) : code demandé dans la console
     let lance_a_la_main = args.token.is_none();
     if lance_a_la_main {
@@ -172,6 +184,13 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             console::erreur(format!("{e:#}"));
+            // Port déjà pris : le plus souvent, Pitwall tourne déjà dans une autre fenêtre
+            if e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)
+            }) {
+                console::aide("Pitwall is probably already running: close the other Pitwall window, then try again");
+            }
             // Lancé par double-clic : la fenêtre ne doit pas se fermer avant qu'on lise
             if lance_a_la_main {
                 lanceur::attendre_entree();
@@ -193,12 +212,20 @@ fn verifier_plugin() {
             };
             console::ok(format!("rF2 shared memory plugin {quoi} in LMU"));
         }
-        plugin::Etat::JeuLance => console::attention(
-            "rF2 shared memory plugin missing or disabled: close LMU, then restart Pitwall to set it up",
-        ),
+        plugin::Etat::JeuLance => {
+            console::attention("rF2 shared memory plugin missing or disabled");
+            console::aide("Close Le Mans Ultimate, then restart Pitwall: it will set the plugin up");
+        }
         plugin::Etat::Impossible(raison) => {
             console::attention(format!("Cannot set up the rF2 shared memory plugin: {raison}"));
+            console::aide(
+                "Relaunch PitwallSetup.exe to reinstall the plugin (Le Mans Ultimate must be installed with Steam)",
+            );
         }
+    }
+    // Jeu fermé : un seul conseil ici, pas répété par les autres messages
+    if !jeu_lance() {
+        console::aide("Start Le Mans Ultimate: Pitwall connects to it automatically, no need to restart");
     }
 }
 
@@ -214,6 +241,7 @@ fn fichier_site(chemin: &str) -> Response {
         "json" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
+        "webp" => "image/webp",
         "jpg" | "jpeg" => "image/jpeg",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
@@ -222,12 +250,34 @@ fn fichier_site(chemin: &str) -> Response {
     ([(header::CONTENT_TYPE, type_mime)], fichier.data).into_response()
 }
 
+/// Page d'accueil, avec la version de Pitwall (celle de Cargo.toml) en bas.
 async fn page_index() -> Response {
-    fichier_site("index.html")
+    let Some(fichier) = Site::get("index.html") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let page = String::from_utf8_lossy(&fichier.data)
+        .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"));
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
 }
 
 async fn page_static(Path(chemin): Path<String>) -> Response {
     fichier_site(&chemin)
+}
+
+/// Dossier des fonds d'écran, dans le site.
+const DOSSIER_FONDS: &str = "img/backgrounds/";
+
+/// Images de `static/img/backgrounds/` (noms de fichiers) pour le menu du site.
+async fn liste_fonds() -> Response {
+    let mut fonds: Vec<String> = Site::iter()
+        .filter_map(|f| f.strip_prefix(DOSSIER_FONDS).map(str::to_owned))
+        .filter(|nom| {
+            let nom = nom.to_lowercase();
+            !nom.contains('/') && [".jpg", ".jpeg", ".png", ".webp"].iter().any(|e| nom.ends_with(e))
+        })
+        .collect();
+    fonds.sort();
+    axum::Json(fonds).into_response()
 }
 
 async fn serveur(args: Args) -> anyhow::Result<()> {
@@ -255,26 +305,33 @@ async fn serveur(args: Args) -> anyhow::Result<()> {
     tokio::spawn(boucle_meteo(Arc::clone(&meteo)));
     tokio::spawn(boucle_garage(Arc::clone(&meteo)));
     let api = Arc::clone(&meteo);
+    let historique: Historique = Arc::default();
+    let historique_lecture = Arc::clone(&historique);
 
     let hz = args.hz;
     let _lecture = thread::Builder::new()
         .name("lecture".into())
-        .spawn(move || boucle_lecture(&tx, hz, &meteo))
+        .spawn(move || boucle_lecture(&tx, hz, &meteo, &historique_lecture))
         .context("starting the reading thread")?;
 
     let state = AppState {
         etat: rx,
         api,
+        historique,
         token: (!token.is_empty()).then(|| Arc::from(token.as_str())),
     };
     if state.token.is_none() {
         console::attention("Empty password: anyone can connect.");
+        console::aide("Restart Pitwall and type a password (or leave empty for a random one)");
     }
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/trackmap", get(trackmap_handler))
         .route("/auth", get(auth_handler))
+        .route("/backgrounds", get(liste_fonds))
+        .route("/export/laps.csv", get(export_tours))
+        .route("/export/cars.csv", get(export_voitures))
         .route("/", get(page_index))
         .route("/static/{*chemin}", get(page_static))
         // Le navigateur revérifie la page à chaque chargement : une modification
@@ -325,10 +382,12 @@ async fn serveur(args: Args) -> anyhow::Result<()> {
             }
             Ok((tunnel, None)) => {
                 console::attention("Tunnel not ready after 30 s (no internet? wrong token?): local access only for now.");
+                console::aide("Check your internet connection, or run \"pitwall --setup-tunnel\" to enter the tunnel token again");
                 Some(tunnel)
             }
             Err(e) => {
                 console::attention(format!("Tunnel failed: {e:#}. Local access only."));
+                console::aide("Relaunch PitwallSetup.exe if cloudflared.exe is missing, or check your internet connection");
                 None
             }
         }
@@ -374,7 +433,16 @@ async fn boucle_meteo(meteo: Meteo) {
         if dernier_etat.as_ref() != Some(&etat) {
             match &etat {
                 Ok(()) => console::ok("LMU weather API: forecast available"),
-                Err(e) => console::attention(format!("Weather forecast unavailable: {e}")),
+                Err(e) => {
+                    if jeu_lance() {
+                        console::attention(format!("Weather forecast unavailable: {e}"));
+                        console::aide("Wait for the game menus to load: LMU's local API starts with them");
+                    } else {
+                        console::attention(format!(
+                            "Weather forecast unavailable (normal: Le Mans Ultimate is not launched): {e}"
+                        ));
+                    }
+                }
             }
             dernier_etat = Some(etat);
         }
@@ -448,6 +516,7 @@ async fn boucle_garage(api: Meteo) {
                 console::ok("LMU API: car status available");
             } else {
                 console::attention("LMU API: car status unavailable (not on track?)");
+                console::aide("Normal outside a session: join a session and get in the car");
             }
             joignable = Some(ok);
         }
@@ -458,7 +527,12 @@ async fn boucle_garage(api: Meteo) {
     }
 }
 
-fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
+fn boucle_lecture(
+    tx: &watch::Sender<Arc<Instantane>>,
+    hz: u32,
+    meteo: &Meteo,
+    historique: &Historique,
+) {
     const VERIF_PROCESSUS: Duration = Duration::from_secs(2);
     const REESSAI_MEMOIRE: Duration = Duration::from_secs(5);
 
@@ -480,8 +554,6 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
     let mut jeu = false;
     let mut derniere_verif: Option<Instant> = None;
     let mut suivi = Suivi::default();
-    // Passages, relais et arrêts de toutes les voitures (mis à jour à chaque lecture)
-    let mut chrono = Chrono::default();
     let mut lent = Utf8Bytes::from_static("{}");
     let mut version_lent = 0u64;
     let mut prochain = Instant::now();
@@ -500,6 +572,12 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
                     let texte = e.to_string();
                     if texte != erreur_memoire {
                         console::attention(format!("Game shared memory unavailable (is the game running?): {texte}"));
+                        if jeu_lance() {
+                            console::aide(
+                                "LMU is running without the rF2 plugin: close it, relaunch PitwallSetup.exe \
+                                 (or restart Pitwall), then start LMU",
+                            );
+                        }
                         erreur_memoire = texte;
                     }
                 }
@@ -507,7 +585,12 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
         }
         if derniere_verif.is_none_or(|t| t.elapsed() >= VERIF_PROCESSUS) {
             derniere_verif = Some(maintenant);
+            let avant = jeu;
             jeu = jeu_lance();
+            // Signalé quand on le voit démarrer (ou déjà lancé au démarrage de Pitwall)
+            if jeu && !avant {
+                console::ok("LMU launched");
+            }
             // Le jeu fermé, sa mémoire disparaît : on la rouvrira au prochain lancement.
             if !jeu {
                 lmu = None;
@@ -526,6 +609,7 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
                     let texte = e.to_string();
                     if texte != erreur_lmu {
                         console::attention(format!("LMU shared memory unavailable: {texte}"));
+                        console::aide("Normal while LMU is starting; if it lasts, update Le Mans Ultimate (TC/ABS settings need a recent version)");
                         erreur_lmu = texte;
                     }
                 }
@@ -536,7 +620,6 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
         let (rapide, nouveau_lent) = match &info {
             Some(info) => {
                 let d = Donnees::lire(info);
-                chrono.maj(&d);
                 let plugin = version_check(d.e()).1;
                 // Jeu lancé mais pas de télémétrie : le plugin n'est pas chargé.
                 // On laisse au jeu le temps de démarrer avant de le signaler.
@@ -550,8 +633,11 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
                     let depuis = *sans_plugin_depuis.get_or_insert(maintenant);
                     if depuis.elapsed() >= Duration::from_secs(60) && plugin_signale != Some(false) {
                         console::attention(
-                            "LMU is running but the rF2 shared memory plugin is not: no telemetry. \
-                             Close LMU and restart Pitwall to set it up",
+                            "LMU is running but the rF2 shared memory plugin is not: no telemetry",
+                        );
+                        console::aide(
+                            "rF2 shared memory plugin is not set up: close LMU, relaunch PitwallSetup.exe \
+                             (or restart Pitwall), then start LMU",
                         );
                         plugin_signale = Some(false);
                     }
@@ -572,6 +658,17 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
                     (None, _) => Err(format!("LMU shared memory unavailable: {erreur_lmu}")),
                     (Some(_), None) => Err("no player car".to_owned()),
                 };
+                // Chronométrage de toutes les voitures et historique de tes tours
+                let mut h = historique.lock().unwrap();
+                // Modèle et gommes de chaque voiture (mémoire de LMU) : chronométrage
+                // (relais) et classement (colonnes Model et Tyres)
+                let voitures_lmu = lmu.as_mut().map(MemoireLmu::voitures).unwrap_or_default();
+                h.chrono.maj(&d, &voitures_lmu);
+                let invalide = lecture_lmu.as_ref().ok().map(|l| l.course.tour_invalide);
+                h.tours.maj(&d, invalide, || {
+                    let api = meteo.lock().unwrap();
+                    api.garage.as_ref()?.get("virtualEnergy")?.as_f64()
+                });
                 let mut rapide = etat::rapide(&d, jeu, plugin, &mut suivi, lecture_lmu.as_ref().ok());
                 // Raison affichée sur le site quand les réglages manquent
                 if let Err(raison) = &lecture_lmu {
@@ -585,8 +682,9 @@ fn boucle_lecture(tx: &watch::Sender<Arc<Instantane>>, hz: u32, meteo: &Meteo) {
                         api.fin_seance,
                         api.garage.as_ref(),
                         &api.energies,
+                        &voitures_lmu,
                         api.incidents.as_ref().map_err(String::as_str),
-                        &chrono,
+                        &h.chrono,
                     );
                     // Le site recharge `/trackmap` quand ce numéro change
                     if api.trace.is_some() {
@@ -653,6 +751,42 @@ async fn auth_handler(
         tokio::time::sleep(Duration::from_millis(500)).await;
         StatusCode::UNAUTHORIZED
     }
+}
+
+/// Fichier CSV à télécharger (`Content-Disposition: attachment`).
+fn reponse_csv(nom: &str, contenu: String) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{nom}\"")),
+        ],
+        contenu,
+    )
+        .into_response()
+}
+
+/// Tes tours en détail, depuis le début de la séance.
+async fn export_tours(
+    Query(params): Query<HashMap<String, String>>,
+    State(state): State<AppState>,
+) -> Response {
+    if !jeton_valide(&state, &params) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let csv = state.historique.lock().unwrap().tours.csv();
+    reponse_csv("pitwall-my-laps.csv", csv)
+}
+
+/// Les tours de toutes les voitures.
+async fn export_voitures(
+    Query(params): Query<HashMap<String, String>>,
+    State(state): State<AppState>,
+) -> Response {
+    if !jeton_valide(&state, &params) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let csv = tours::csv_voitures(&state.historique.lock().unwrap().chrono);
+    reponse_csv("pitwall-all-cars.csv", csv)
 }
 
 /// Tracé du circuit pour la carte de Session Data (même jeton que `/ws`).

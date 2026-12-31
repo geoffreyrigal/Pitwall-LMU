@@ -22,11 +22,6 @@ fn dossier_reglages() -> PathBuf {
     base.join("Pitwall")
 }
 
-/// Fichier où est mémorisé le dernier code d'accès choisi.
-fn fichier_code() -> PathBuf {
-    dossier_reglages().join("code.txt")
-}
-
 /// Fichier du tunnel fixe (`{"url": …, "token": …}`).
 fn fichier_tunnel() -> PathBuf {
     dossier_reglages().join("tunnel.json")
@@ -107,50 +102,33 @@ pub fn configurer_tunnel() -> anyhow::Result<TunnelFixe> {
     Ok(TunnelFixe { url, jeton })
 }
 
-/// Code au hasard, facile à dicter (sans 0/O ni 1/I/L).
+/// Code au hasard : 6 chiffres (ex. « 048213 »), facile à dicter.
 pub fn code_aleatoire() -> String {
-    const LETTRES: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    // RandomState est initialisé au hasard par le système à chaque lancement ;
+    // l'heure s'y ajoute pour que deux codes du même lancement diffèrent.
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64),
     );
-    let mut x = hasher.finish();
-    (0..8)
-        .map(|_| {
-            let c = LETTRES[(x % LETTRES.len() as u64) as usize] as char;
-            x /= LETTRES.len() as u64;
-            c
-        })
-        .collect()
+    format!("{:06}", hasher.finish() % 1_000_000)
 }
 
-/// Demande le code d'accès dans la console. Entrée vide : on garde le dernier
-/// code (ou un code tiré au hasard la première fois). Le choix est mémorisé.
+/// Demande le code d'accès de la séance dans la console. Entrée vide : un
+/// code au hasard de 6 chiffres, affiché pour pouvoir le partager.
 pub fn demander_code() -> String {
-    let chemin = fichier_code();
-    let precedent = std::fs::read_to_string(&chemin)
-        .ok()
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty());
-    let propose = precedent.unwrap_or_else(code_aleatoire);
-
-    console::question(format!("Password (Enter = {propose}): "));
+    console::question("Enter a password for this session (Leave empty for random): ");
     let mut saisie = String::new();
     let _ = io::stdin().lock().read_line(&mut saisie);
-    let code = match saisie.trim() {
-        "" => propose,
+    match saisie.trim() {
+        "" => {
+            let code = code_aleatoire();
+            console::info(format!("Random password: {code}"));
+            code
+        }
         c => c.to_owned(),
-    };
-
-    if let Some(dossier) = chemin.parent() {
-        let _ = std::fs::create_dir_all(dossier);
     }
-    if let Err(e) = std::fs::write(&chemin, &code) {
-        console::attention(format!("Password not saved ({}): {e}", chemin.display()));
-    }
-    code
 }
 
 /// Fichier livré avec Pitwall : à côté de `pitwall.exe` (installateur), puis
@@ -326,7 +304,7 @@ mod tests {
     #[test]
     fn code_au_hasard() {
         let c = code_aleatoire();
-        assert_eq!(c.len(), 8);
-        assert!(c.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_eq!(c.len(), 6);
+        assert!(c.chars().all(|c| c.is_ascii_digit()));
     }
 }

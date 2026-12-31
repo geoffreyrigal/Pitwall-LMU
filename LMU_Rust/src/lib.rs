@@ -8,4 +8,5 @@ pub mod console;
 pub mod lanceur;
 pub mod lmu;
 pub mod plugin;
+pub mod tours;
 pub mod rf2;

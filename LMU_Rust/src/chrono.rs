@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 
 use crate::donnees::Donnees;
-use crate::rf2::cbytestring;
+use crate::lmu::VoitureLmu;
+use crate::rf2::{cbytestring, rF2VehicleTelemetry};
 
-/// Passages gardés par voiture (de quoi couvrir une longue course).
-const MAX_TOURS: usize = 400;
+/// Passages gardés par voiture (de quoi couvrir une course de 24 h).
+const MAX_TOURS: usize = 2000;
 /// Points de l'historique d'écart envoyés au site.
 const POINTS_ECART: usize = 10;
 /// Tours utilisés pour la tendance de l'écart (s/tour).
@@ -26,25 +27,68 @@ const VITESSE_ARRET: f64 = 0.5;
 /// `mPitState` : 3 = à l'arrêt dans son stand.
 const STAND_ARRET: u8 = 3;
 
+/// Gomme montée sur chaque roue (avant gauche, avant droit, arrière gauche,
+/// arrière droit), d'après la télémétrie rF2 `t` de la voiture (nom et index
+/// des gommes avant et arrière) et, si connus, les index par roue de la
+/// mémoire de LMU. Un index qui n'est ni celui de l'avant ni celui de
+/// l'arrière donne null (nom inconnu).
+pub fn gommes_roues(t: &rF2VehicleTelemetry, par_roue: Option<[u8; 4]>) -> [Option<String>; 4] {
+    let (i_avant, i_arriere) = (t.mFrontTireCompoundIndex, t.mRearTireCompoundIndex);
+    let (avant, arriere) = (cbytestring(&t.mFrontTireCompoundName), cbytestring(&t.mRearTireCompoundName));
+    let nom = |n: &String| (!n.is_empty()).then(|| n.clone());
+    match par_roue {
+        Some(index) => index.map(|i| {
+            if i == i_avant {
+                nom(&avant)
+            } else if i == i_arriere {
+                nom(&arriere)
+            } else {
+                None
+            }
+        }),
+        None => [nom(&avant), nom(&avant), nom(&arriere), nom(&arriere)],
+    }
+}
+
+/// Vie restante de chaque pneu en % (100 = neuf, 0 = mort), dans le même
+/// ordre ; `None` si le jeu ne la donne pas pour cette voiture (tout à 0, ex.
+/// voiture d'un autre joueur en ligne).
+pub fn vie_pneus(t: &rF2VehicleTelemetry) -> Option<[f64; 4]> {
+    let restant = t.mWheels.map(|w| w.mWear); // 1 = neuf
+    if restant.iter().all(|&w| w == 0.0) {
+        return None;
+    }
+    Some(restant.map(|w| (w * 1000.0).round() / 10.0))
+}
+
+/// Gomme de chaque roue : avant gauche, avant droit, arrière gauche, arrière
+/// droit ("" si inconnue).
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Gommes {
-    avant: String,
-    arriere: String,
+    roues: [String; 4],
 }
 
 impl Gommes {
     fn connues(&self) -> bool {
-        !self.avant.is_empty() || !self.arriere.is_empty()
+        self.roues.iter().any(|g| !g.is_empty())
     }
 
-    /// `"Medium"`, ou `"Medium / Soft"` si l'avant et l'arrière diffèrent.
+    /// `"Medium"` ; `"Medium / Soft"` (avant / arrière) ; sinon roue par roue.
     fn texte(&self) -> Value {
-        match (self.avant.as_str(), self.arriere.as_str()) {
-            ("", "") => Value::Null,
-            (a, "") | ("", a) => a.into(),
-            (a, b) if a == b => a.into(),
-            (a, b) => format!("{a} / {b}").into(),
+        let [ag, ad, rg, rd] = &self.roues;
+        if !self.connues() {
+            return Value::Null;
         }
+        let ou = |g: &String| if g.is_empty() { "?".to_owned() } else { g.clone() };
+        if ag == ad && rg == rd {
+            return if ag == rg { ou(ag).into() } else { format!("{} / {}", ou(ag), ou(rg)).into() };
+        }
+        format!("FL {} · FR {} · RL {} · RR {}", ou(ag), ou(ad), ou(rg), ou(rd)).into()
+    }
+
+    /// `[AVG, AVD, ARG, ARD]`, null pour une roue inconnue.
+    fn json(&self) -> Value {
+        self.roues.iter().map(|g| if g.is_empty() { Value::Null } else { g.as_str().into() }).collect()
     }
 }
 
@@ -74,10 +118,36 @@ struct ArretEnCours {
     avant: Gommes,
 }
 
+/// Un tour bouclé, pour l'export CSV de toutes les voitures.
+struct InfoTour {
+    temps: Option<f64>,
+    place: u8,
+    stand: bool,
+}
+
+/// Ligne de l'export CSV des tours de toutes les voitures.
+pub struct LigneTour<'a> {
+    pub tour: i16,
+    pub pilote: &'a str,
+    pub classe: &'a str,
+    pub vehicule: &'a str,
+    pub passage: f64,
+    pub temps: Option<f64>,
+    pub place: u8,
+    pub stand: bool,
+}
+
 #[derive(Default)]
 struct Voiture {
+    pilote: String,
+    classe: String,
+    vehicule: String,
     /// Tour bouclé → instant (temps de séance) du passage sur la ligne.
     passages: BTreeMap<i16, f64>,
+    /// Tour bouclé → temps, position, passage au stand pendant le tour.
+    infos: BTreeMap<i16, InfoTour>,
+    /// Passé par la voie des stands pendant le tour en cours
+    stand_tour: bool,
     tours: i16,
     relais: Vec<Relais>,
     arrets: Vec<Arret>,
@@ -110,7 +180,8 @@ pub struct Ecart {
 
 impl Chrono {
     /// Prend en compte une nouvelle lecture du jeu.
-    pub fn maj(&mut self, d: &Donnees) {
+    /// `voitures_lmu` : gommes roue par roue de chaque voiture (mémoire de LMU).
+    pub fn maj(&mut self, d: &Donnees, voitures_lmu: &HashMap<String, VoitureLmu>) {
         let si = d.scoring_info();
         let et = si.mCurrentET;
         let seance = (si.mSession, cbytestring(&si.mTrackName));
@@ -128,9 +199,9 @@ impl Chrono {
         let gommes: HashMap<i32, Gommes> = d.tele.mVehicles[..nb]
             .iter()
             .map(|t| {
-                let (avant, arriere) = (t.mFrontTireCompoundName, t.mRearTireCompoundName);
-                let g = Gommes { avant: cbytestring(&avant), arriere: cbytestring(&arriere) };
-                (t.mID, g)
+                let par_roue = voitures_lmu.get(&cbytestring(&t.mVehicleName)).map(|v| v.gommes);
+                let roues = gommes_roues(t, par_roue).map(Option::unwrap_or_default);
+                (t.mID, Gommes { roues })
             })
             .collect();
 
@@ -145,17 +216,32 @@ impl Chrono {
             let g = gommes.get(&id).cloned().unwrap_or_default();
             let v = self.voitures.entry(id).or_default();
 
+            v.stand_tour |= au_stand;
             // Première fois qu'on la voit : premier relais
             if v.relais.is_empty() {
+                v.pilote = cbytestring(&c.mDriverName);
+                v.classe = cbytestring(&c.mVehicleClass);
+                v.vehicule = cbytestring(&c.mVehicleName);
                 v.tours = tours;
                 v.relais.push(Relais { debut: tours, fin: None, gommes: g.clone() });
             }
 
             // Passage sur la ligne : début du nouveau tour = fin du précédent
             if tours > v.tours {
+                // Temps du jeu, sinon écart entre deux passages
+                let temps = Some(c.mLastLapTime)
+                    .filter(|&t| t > 0.0)
+                    .or_else(|| v.passages.get(&(tours - 1)).map(|&avant| debut_tour - avant));
                 v.passages.insert(tours, debut_tour);
+                v.infos.insert(tours, InfoTour { temps, place: c.mPlace, stand: v.stand_tour });
+                v.stand_tour = au_stand;
+                // Changement de pilote (endurance)
+                v.pilote = cbytestring(&c.mDriverName);
                 while v.passages.len() > MAX_TOURS {
                     v.passages.pop_first();
+                }
+                while v.infos.len() > MAX_TOURS {
+                    v.infos.pop_first();
                 }
             }
             v.tours = tours;
@@ -233,8 +319,34 @@ impl Chrono {
         Some(Ecart { actuel, tendance, historique })
     }
 
+    /// Tous les tours bouclés de toutes les voitures, dans l'ordre des passages.
+    pub fn tours_voitures(&self) -> Vec<LigneTour<'_>> {
+        let mut lignes: Vec<LigneTour<'_>> = self
+            .voitures
+            .values()
+            .flat_map(|v| {
+                v.infos.iter().map(move |(&tour, i)| LigneTour {
+                    tour,
+                    pilote: &v.pilote,
+                    classe: &v.classe,
+                    vehicule: &v.vehicule,
+                    passage: v.passages.get(&tour).copied().unwrap_or(0.0),
+                    temps: i.temps,
+                    place: i.place,
+                    stand: i.stand,
+                })
+            })
+            .collect();
+        lignes.sort_by(|a, b| a.passage.total_cmp(&b.passage));
+        lignes
+    }
+
     /// Relais et arrêts de chaque voiture, dans l'ordre du classement.
     pub fn strategie(&self, d: &Donnees) -> Value {
+        // Vie restante des pneus de chaque voiture (télémétrie rF2, par mID)
+        let nb = usize::try_from(d.tele.mNumVehicles).unwrap_or(0).min(d.tele.mVehicles.len());
+        let vies: HashMap<i32, [f64; 4]> =
+            d.tele.mVehicles[..nb].iter().filter_map(|t| Some((t.mID, vie_pneus(t)?))).collect();
         let mut voitures: Vec<_> = d.cars().iter().filter(|c| c.mPlace > 0).collect();
         voitures.sort_by_key(|c| c.mPlace);
         let lignes = voitures
@@ -248,6 +360,7 @@ impl Chrono {
                         let fin = r.fin.unwrap_or(v.tours);
                         json!({
                             "compound": r.gommes.texte(),
+                            "tyres": r.gommes.json(),
                             "start": r.debut,
                             "laps": fin - r.debut,
                             "current": r.fin.is_none(),
@@ -264,6 +377,8 @@ impl Chrono {
                             "stationary": (a.immobile * 10.0).round() / 10.0,
                             "before": a.avant.texte(),
                             "after": a.apres.texte(),
+                            "beforeTyres": a.avant.json(),
+                            "afterTyres": a.apres.json(),
                         })
                     })
                     .collect();
@@ -275,6 +390,9 @@ impl Chrono {
                     "inPits": c.mInPits != 0,
                     "laps": c.mTotalLaps,
                     "stints": relais,
+                    // Vie restante en % de chaque pneu [AVG, AVD, ARG, ARD]
+                    // (100 = neuf), null si inconnue
+                    "tyreLife": vies.get(&c.mID),
                     "stops": arrets,
                 }))
             })
@@ -310,9 +428,10 @@ mod tests {
 
     #[test]
     fn nom_des_pneus() {
-        let g = |a: &str, b: &str| Gommes { avant: a.into(), arriere: b.into() }.texte();
-        assert_eq!(g("Medium", "Medium"), Value::from("Medium"));
-        assert_eq!(g("Medium", "Soft"), Value::from("Medium / Soft"));
-        assert_eq!(g("", ""), Value::Null);
+        let g = |r: [&str; 4]| Gommes { roues: r.map(str::to_owned) }.texte();
+        assert_eq!(g(["Medium"; 4]), Value::from("Medium"));
+        assert_eq!(g(["Medium", "Medium", "Soft", "Soft"]), Value::from("Medium / Soft"));
+        assert_eq!(g(["Soft", "Medium", "Soft", "Medium"]), Value::from("FL Soft · FR Medium · RL Soft · RR Medium"));
+        assert_eq!(g([""; 4]), Value::Null);
     }
 }

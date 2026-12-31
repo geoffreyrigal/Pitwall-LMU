@@ -16,9 +16,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::chrono::Chrono;
+use crate::chrono::{Chrono, gommes_roues, vie_pneus};
 use crate::donnees::{CLASSEMENTS, Donnees, GRAVITY};
-use crate::lmu::LectureLmu;
+use crate::lmu::{LectureLmu, VoitureLmu};
 use crate::rf2::{
     MAX_MAPPED_IDS, cbytestring, rF2ScoringInfo, rF2VehicleScoring, rF2VehicleTelemetry,
 };
@@ -135,13 +135,50 @@ fn is_superior_class(ma_classe: &str, autre: &str) -> bool {
     }
 }
 
+/// Rythme d'une voiture (s par tour) : son dernier tour s'il est représentatif
+/// (moins de 10 % au-dessus du meilleur : pas un tour au stand ou avec un
+/// incident), sinon son meilleur tour.
+fn rythme(c: &rF2VehicleScoring) -> Option<f64> {
+    let (dernier, meilleur) = (c.mLastLapTime, c.mBestLapTime);
+    match (dernier > 0.0, meilleur > 0.0) {
+        (true, true) if dernier <= meilleur * 1.10 => Some(dernier),
+        (_, true) => Some(meilleur),
+        (true, false) => Some(dernier),
+        (false, false) => None,
+    }
+}
+
+/// Temps (s) pour combler `distance` (m) entre une voiture au rythme `rapide`
+/// et une au rythme `lent` (s par tour), sur un tour de `longueur` m.
+/// `None` si la plus rapide ne se rapproche pas vraiment, ou si ça prendrait
+/// plus de 10 minutes (estimation sans intérêt).
+fn temps_rattrapage(distance: f64, longueur: f64, rapide: f64, lent: f64) -> Option<f64> {
+    let vitesse = longueur / rapide - longueur / lent; // m/s gagnés
+    let temps = distance / vitesse;
+    (vitesse > 0.05 && temps.is_finite() && temps <= 600.0).then_some(temps)
+}
+
 /// `isCarBehind()` (`devant = false`) et `isCarInFront()` (`devant = true`).
 /// Derrière : voitures d'une catégorie plus rapide. Devant : voitures d'une
 /// catégorie plus lente. Renvoie
-/// `[warn, nom, distance, catégorie, nombre, position dans sa catégorie]`.
-fn voiture_proche(d: &Donnees, s: &rF2VehicleScoring, devant: bool) -> [Value; 6] {
+/// `[warn, nom, distance, catégorie, nombre, position dans sa catégorie,
+/// temps estimé avant qu'elle nous rattrape (derrière) ou qu'on la rattrape (devant)]`.
+fn voiture_proche(
+    d: &Donnees,
+    s: &rF2VehicleScoring,
+    devant: bool,
+    suivi: &mut Suivi,
+) -> [Value; 7] {
     let rien = || {
-        ["False".into(), Value::Null, Value::Null, Value::Null, Value::Null, Value::Null]
+        [
+            "False".into(),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ]
     };
     let longueur = d.scoring_info().mLapDist;
     if longueur <= 0.0 {
@@ -171,31 +208,48 @@ fn voiture_proche(d: &Donnees, s: &rF2VehicleScoring, devant: bool) -> [Value; 6
         }
     }
 
-    match plus_proche {
-        None => rien(),
-        Some((dist, autre)) => {
-            let classe = cbytestring(&autre.mVehicleClass);
-            let place = autre.mPlace;
-            // Position dans sa catégorie : 1 + voitures de sa classe classées devant
-            let devant_elle = d
-                .cars()
-                .iter()
-                .filter(|c| {
-                    let p = c.mPlace;
-                    p > 0 && p < place && cbytestring(&c.mVehicleClass) == classe
-                })
-                .count();
-            let position = if place > 0 { v(devant_elle + 1) } else { Value::Null };
-            [
-                "True".into(),
-                v(cbytestring(&autre.mVehicleName)),
-                v(dist),
-                v(classe),
-                v(nombre),
-                position,
-            ]
+    let rapprochement = if devant { &mut suivi.rapprochement_devant } else { &mut suivi.rapprochement_derriere };
+    let Some((dist, autre)) = plus_proche else {
+        *rapprochement = None;
+        return rien();
+    };
+    // Vitesse de rapprochement mesurée (m/s, lissée sur quelques secondes)
+    let mesure = Rapprochement::mesurer(rapprochement, autre.mID, d.scoring_info().mCurrentET, dist);
+    let classe = cbytestring(&autre.mVehicleClass);
+    let place = autre.mPlace;
+    // Position dans sa catégorie : 1 + voitures de sa classe classées devant
+    let devant_elle = d
+        .cars()
+        .iter()
+        .filter(|c| {
+            let p = c.mPlace;
+            p > 0 && p < place && cbytestring(&c.mVehicleClass) == classe
+        })
+        .count();
+    let position = if place > 0 { v(devant_elle + 1) } else { Value::Null };
+    // Estimation : d'après le rapprochement mesuré, sinon d'après les
+    // rythmes au tour. Celle qui rattrape : nous si elle est devant,
+    // elle si elle est derrière.
+    let par_rythme = || match (rythme(s), rythme(autre)) {
+        (Some(moi), Some(elle)) => {
+            let (rapide, lent) = if devant { (moi, elle) } else { (elle, moi) };
+            temps_rattrapage(dist, longueur, rapide, lent)
         }
-    }
+        _ => None,
+    };
+    let rattrapage = match mesure {
+        Some(vitesse) => (vitesse > 0.3 && dist / vitesse <= 600.0).then(|| dist / vitesse),
+        None => par_rythme(),
+    };
+    [
+        "True".into(),
+        v(cbytestring(&autre.mVehicleName)),
+        v(dist),
+        v(classe),
+        v(nombre),
+        position,
+        rattrapage.map_or(Value::Null, |t| v(r(t, 0))),
+    ]
 }
 
 /// Temps de chaque secteur : `[s1, s2, s3, meilleur s1, meilleur s2, meilleur s3]`
@@ -259,7 +313,17 @@ fn sans_energie_virtuelle(classe: &str) -> bool {
 }
 
 /// `energies` : énergie virtuelle par pilote (voir [`energies_virtuelles`]).
-fn classement(d: &Donnees, energies: &HashMap<String, f64>, chrono: &Chrono) -> Value {
+/// `voitures_lmu` : modèle et gommes par nom de voiture (mémoire de LMU).
+fn classement(
+    d: &Donnees,
+    energies: &HashMap<String, f64>,
+    voitures_lmu: &HashMap<String, VoitureLmu>,
+    chrono: &Chrono,
+) -> Value {
+    // Télémétrie rF2 de chaque voiture (gommes avant/arrière), par mID
+    let nb = usize::try_from(d.tele.mNumVehicles).unwrap_or(0).min(d.tele.mVehicles.len());
+    let telemetries: HashMap<i32, &rF2VehicleTelemetry> =
+        d.tele.mVehicles[..nb].iter().map(|t| (t.mID, t)).collect();
     struct Ligne {
         id: i32,
         name: String,
@@ -331,6 +395,16 @@ fn classement(d: &Donnees, energies: &HashMap<String, f64>, chrono: &Chrono) -> 
                 "name": l.name,
                 "place": l.place,
                 "category": l.category,
+                // Modèle (ex. « Ferrari 296 GT3 »), le même quelle que soit la
+                // livrée ; null si la mémoire de LMU n'est pas lue
+                "model": voitures_lmu.get(&l.vehicle).map(|v| v.modele.as_str()).filter(|m| !m.is_empty()),
+                // Gomme de chaque roue : [AVG, AVD, ARG, ARD], null si inconnue
+                "tyres": telemetries.get(&l.id).map(|t| {
+                    gommes_roues(t, voitures_lmu.get(&l.vehicle).map(|v| v.gommes))
+                }),
+                // Vie restante en % de chaque pneu (100 = neuf), null si le jeu
+                // ne la donne pas
+                "tyreLife": telemetries.get(&l.id).and_then(|t| vie_pneus(t)),
                 "vehicle": l.vehicle,
                 "laps": l.laps,
                 "behind": format!("{:.1}s", l.behind),
@@ -367,8 +441,49 @@ fn vent(si: &rF2ScoringInfo) -> (f64, f64, &'static str) {
 /// Valeurs gardées d'une lecture à l'autre : consommation par tour.
 /// (`fuel_info()` en Python repartait de zéro à chaque appel et renvoyait
 /// toujours "Unknown".)
+/// Rapprochement mesuré d'une voiture signalée (devant ou derrière) : écart
+/// d'une lecture du classement à l'autre (le jeu le met à jour ~5 fois par s).
+#[derive(Default)]
+struct Rapprochement {
+    /// Voiture suivie (`mID`), heure de séance et distance à la dernière mesure
+    id: i32,
+    instant: f64,
+    distance: f64,
+    /// Vitesse lissée (m/s, positive = l'écart diminue) et durée de mesure
+    vitesse: f64,
+    duree: f64,
+}
+
+impl Rapprochement {
+    /// Ajoute une mesure ; renvoie la vitesse de rapprochement une fois mesurée
+    /// pendant au moins 1,5 s sur la même voiture.
+    fn mesurer(this: &mut Option<Self>, id: i32, instant: f64, distance: f64) -> Option<f64> {
+        const LISSAGE: f64 = 3.0; // s
+        match this {
+            Some(r) if r.id == id && instant > r.instant && instant - r.instant < 2.0 => {
+                let dt = instant - r.instant;
+                let vitesse = (r.distance - distance) / dt;
+                let a = 1.0 - (-dt / LISSAGE).exp();
+                r.vitesse = if r.duree == 0.0 { vitesse } else { r.vitesse + a * (vitesse - r.vitesse) };
+                r.duree += dt;
+                r.instant = instant;
+                r.distance = distance;
+            }
+            // Même instant (classement pas encore mis à jour) : rien de neuf
+            Some(r) if r.id == id && instant == r.instant => {}
+            // Autre voiture, ou trou dans les mesures : on recommence
+            _ => {
+                *this = Some(Self { id, instant, distance, ..Self::default() });
+            }
+        }
+        this.as_ref().filter(|r| r.duree >= 1.5).map(|r| r.vitesse)
+    }
+}
+
 #[derive(Default)]
 pub struct Suivi {
+    rapprochement_devant: Option<Rapprochement>,
+    rapprochement_derriere: Option<Rapprochement>,
     tour: Option<i32>,
     fuel_debut_tour: f64,
     /// Le tour en cours a-t-il été pris depuis la ligne ? (le premier tour
@@ -780,8 +895,8 @@ pub fn rapide(
     let carburant = suivi.carburant(fuel);
 
     let sect = secteurs(s);
-    let devant = voiture_proche(d, s, true);
-    let derriere = voiture_proche(d, s, false);
+    let devant = voiture_proche(d, s, true, suivi);
+    let derriere = voiture_proche(d, s, false, suivi);
     let degats = t.mDentSeverity;
     let w = t.mWheels;
     let degats_mecaniques = degats_detail(d, t);
@@ -827,6 +942,7 @@ pub fn rapide(
         "cat_clother_infront": devant[3],
         "nbr_veih_infront": devant[4],
         "class_pos_infront": devant[5],
+        "catch_infront": devant[6], // s avant de la rattraper, null si inconnu
         // Voiture derrière
         "warn_behind": derriere[0],
         "veih_clother_behind": derriere[1],
@@ -834,6 +950,7 @@ pub fn rapide(
         "cat_clother_behind": derriere[3],
         "nbr_veih_behind": derriere[4],
         "class_pos_behind": derriere[5],
+        "catch_behind": derriere[6], // s avant qu'elle nous rattrape, null si inconnu
         // Dégâts
         "F": degats[0],
         "FL": degats[1],
@@ -925,6 +1042,7 @@ pub fn lent(
     fin_seance: Option<f64>,
     garage: Option<&Value>,
     energies: &HashMap<String, f64>,
+    voitures_lmu: &HashMap<String, VoitureLmu>,
     incidents: Result<&Value, &str>,
     chrono: &Chrono,
 ) -> Value {
@@ -948,7 +1066,7 @@ pub fn lent(
         "session": session,
         "trackName": ou_na(cbytestring(&si.mTrackName)),
         "driverName": ou_na(cbytestring(&si.mPlayerName)),
-        "leaderboard": classement(d, energies, chrono),
+        "leaderboard": classement(d, energies, voitures_lmu, chrono),
         "strategy": chrono.strategie(d),
         "darkCloud": r(si.mDarkCloud * 100.0, 1),
         "raining": r(si.mRaining * 100.0, 1),
@@ -1062,6 +1180,45 @@ mod tests {
         assert!(previsions(&meteo, "Race", 0.0, 0.0).is_err());
         assert!(previsions(&meteo, "Warmup", 0.0, 4800.0).is_err());
         assert!(previsions(&meteo, "Practice", 0.0, 4800.0).is_err());
+    }
+
+    #[test]
+    fn gommes_par_roue() {
+        // SAFETY : structure C de nombres et d'octets, tout à zéro est valide
+        let mut t: rF2VehicleTelemetry = unsafe { std::mem::zeroed() };
+        t.mFrontTireCompoundIndex = 0;
+        t.mRearTireCompoundIndex = 1;
+        t.mFrontTireCompoundName[..4].copy_from_slice(b"Soft");
+        t.mRearTireCompoundName[..6].copy_from_slice(b"Medium");
+        let s = |x: &str| Some(x.to_owned());
+        // Sans la mémoire de LMU : avant et arrière
+        assert_eq!(gommes_roues(&t, None), [s("Soft"), s("Soft"), s("Medium"), s("Medium")]);
+        // Roue par roue ; index inconnu : null
+        assert_eq!(gommes_roues(&t, Some([1, 0, 0, 7])), [s("Medium"), s("Soft"), s("Soft"), None]);
+    }
+
+    #[test]
+    fn rapprochement_mesure() {
+        let mut r = None;
+        // 100 m puis -5 m toutes les 0,2 s : 25 m/s
+        assert_eq!(Rapprochement::mesurer(&mut r, 7, 10.0, 100.0), None);
+        let mut v = None;
+        for i in 1..=10 {
+            v = Rapprochement::mesurer(&mut r, 7, 10.0 + 0.2 * f64::from(i), 100.0 - 5.0 * f64::from(i));
+        }
+        assert!((v.unwrap() - 25.0).abs() < 1e-9);
+        // Autre voiture : on recommence
+        assert_eq!(Rapprochement::mesurer(&mut r, 8, 12.2, 50.0), None);
+    }
+
+    #[test]
+    fn rattrapage() {
+        // Tour de 6000 m : 100 s contre 120 s → 10 m/s gagnés ; 200 m en 20 s
+        assert_eq!(temps_rattrapage(200.0, 6000.0, 100.0, 120.0).map(|t| t.round()), Some(20.0));
+        // La « rapide » est plus lente : pas d'estimation
+        assert_eq!(temps_rattrapage(200.0, 6000.0, 120.0, 100.0), None);
+        // Rythmes presque égaux : plus de 10 minutes
+        assert_eq!(temps_rattrapage(290.0, 6000.0, 100.0, 100.01), None);
     }
 
     #[test]

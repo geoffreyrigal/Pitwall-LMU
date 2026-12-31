@@ -18,6 +18,7 @@ const GRAS: &str = "\x1b[1m";
 const ROUGE: &str = "\x1b[91m";
 const JAUNE: &str = "\x1b[93m";
 const VERT: &str = "\x1b[92m";
+const CYAN: &str = "\x1b[96m";
 
 /// Active les couleurs si la sortie est une console qui les accepte, et donne
 /// un titre à la fenêtre.
@@ -53,6 +54,11 @@ pub fn attention(message: impl Display) {
 
 pub fn erreur(message: impl Display) {
     eprintln!("{}", ligne(ROUGE, "ERR ", message));
+}
+
+/// Ce qu'il faut faire, après un WARN ou une ERR : `HELP - texte` (cyan).
+pub fn aide(message: impl Display) {
+    println!("{}", ligne(CYAN, "HELP", message));
 }
 
 /// Question, la réponse se tape sur la même ligne.

@@ -1,9 +1,12 @@
 window.addEventListener("DOMContentLoaded", function () {
     showPage("global");
+    // L'en-tête est fixe : on décale la page de sa hauteur, qui change avec
+    // la largeur de l'écran (téléphone, rotation) et les encadrés d'écart
     const header = document.querySelector(".fixed-head");
     if (header) {
-    const headerHeight = header.offsetHeight;
-    document.body.style.marginTop = headerHeight + "px";
+        const decaler = () => { document.body.style.marginTop = header.offsetHeight + "px"; };
+        decaler();
+        new ResizeObserver(decaler).observe(header);
     }
 });
 
@@ -27,6 +30,49 @@ function showPage(name) {
     const activeBtn = document.getElementById("btn_" + name);
     if (activeBtn) activeBtn.classList.add('active-button');
 }
+
+// ----------------------- Fond d'écran --------------------------- //
+// Images de static/img/backgrounds, choisies dans le menu « Background » ;
+// le choix est mémorisé dans le navigateur. L'image est assombrie pour que
+// le texte reste lisible.
+// Fonds unis ("uni:…") et images ; Uni Black par défaut.
+const FONDS_UNIS = { "uni:black": "#111", "uni:white": "#f2f2f2" };
+const FOND_DEFAUT = "uni:black";
+
+function appliquerFond(choix) {
+    const uni = FONDS_UNIS[choix];
+    document.body.style.backgroundColor = uni ?? "";
+    document.body.style.backgroundImage = uni || !choix
+        ? "none"
+        : `linear-gradient(rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.55)), url("/static/img/backgrounds/${encodeURIComponent(choix)}")`;
+}
+
+async function chargerFonds() {
+    const menu = document.getElementById("bg_select");
+    if (!menu) return;
+    const choisi = localStorage.getItem("pitwallBackground") || FOND_DEFAUT;
+    let fonds = [];
+    try {
+        const reponse = await fetch("/backgrounds", { cache: "no-store" });
+        if (reponse.ok) fonds = await reponse.json();
+    } catch { /* serveur injoignable : pas de fond */ }
+    for (const fichier of fonds) {
+        const option = document.createElement("option");
+        option.value = fichier;
+        // "le-mans_nuit.jpg" → "le mans nuit"
+        option.textContent = fichier.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ");
+        menu.appendChild(option);
+    }
+    // Image supprimée depuis : on revient au fond par défaut
+    const valide = choisi in FONDS_UNIS || fonds.includes(choisi) ? choisi : FOND_DEFAUT;
+    menu.value = valide;
+    appliquerFond(valide);
+    menu.addEventListener("change", () => {
+        localStorage.setItem("pitwallBackground", menu.value);
+        appliquerFond(menu.value);
+    });
+}
+chargerFonds();
 
 // ----------------------- Connexion WebSocket --------------------------- //
 // Le serveur pousse deux types de messages (rapide ~20 Hz, lent ~2 Hz) qu'on
@@ -128,10 +174,11 @@ function afficherDeconnexion() {
     const flagElement = document.getElementById("flagDisplay");
     const flagBox = document.querySelector(".flag-box");
     if (flagElement) {
-        flagElement.textContent = "Connexion au serveur perdue, reconnexion…";
+        flagElement.textContent = "Connection to the server lost, reconnecting…";
         flagElement.style.color = "red";
     }
     if (flagBox) flagBox.style.backgroundColor = "lightgray";
+    if (typeof mobileDeconnecte === "function") mobileDeconnecte();
 }
 
 function boucleAffichage() {
@@ -140,7 +187,7 @@ function boucleAffichage() {
         try {
             updateData(etat);
         } catch (err) {
-            console.error("Erreur lors de l'affichage des données:", err);
+            console.error("Error while displaying data:", err);
         }
     }
     requestAnimationFrame(boucleAffichage);
@@ -161,6 +208,8 @@ function esc(texte) {
 }
 
 function updateData(data){
+    // Interface téléphone (mobile.js), si l'écran est étroit
+    if (typeof majMobile === "function") majMobile(data);
     // All pages
     majChampCapacite(data);
     fetchCurrentFlag(data);
@@ -168,6 +217,9 @@ function updateData(data){
     fetchIncidents(data);
     updateTrackMap(data);
     fetchStrategy(data);
+    fetchWeather_Status(data);
+    fetchWind_Status(data);
+    fetchForecast(data);
 
     // Sans voiture en piste, il n'y a pas de télémétrie à afficher.
     if (data.RF2_running !== "True" || data.pluginInjected !== "True" || data.inCar !== true) {
@@ -183,9 +235,6 @@ function updateData(data){
     fetchSectorTimes(data);
     fetchLeaderboard(data);
     updateLapGraph(data);
-    fetchWeather_Status(data);
-    fetchWind_Status(data);
-    fetchForecast(data);
     // Page 2
     fetchCar_Infos(data);
     fetchCar_Data(data);
@@ -199,12 +248,14 @@ function updateData(data){
 }
 
 // ----------------------- Warn Cars Around --------------------------- //
-// Message court : "P3 GT3 · 270m · 2 cars"
-// (position dans la catégorie, catégorie, distance de la plus proche, nombre de voitures)
-function messageTrafic(position, categorie, distance, nombre) {
+// Message court : "P3 GT3 · 270m · ~14s · 2 cars"
+// (position dans la catégorie, catégorie, distance de la plus proche, temps
+// estimé avant de se rejoindre d'après les rythmes au tour, nombre de voitures)
+function messageTrafic(position, categorie, distance, nombre, rattrapage) {
     const morceaux = [
         `${typeof position === "number" ? `P${position} ` : ""}${categorie ?? ""}`.trim(),
         `${Math.round(distance)}m`,
+        typeof rattrapage === "number" ? `~${rattrapage < 60 ? `${Math.round(rattrapage)}s` : duree(rattrapage)}` : "",
         `${nombre} car${nombre > 1 ? "s" : ""}`,
     ];
     return morceaux.filter(Boolean).join(" · ");
@@ -233,13 +284,13 @@ function afficherAlerte(selecteur, classe, active, message) {
 function fetchWarnCarInFront(data) {
     const active = data.warn_infront === "True";
     afficherAlerte(".car_in_front", "car-warning-box-in-front", active, active && messageTrafic(
-        positionDansCategorie(data, data.veih_clother_infront, data.class_pos_infront), data.cat_clother_infront, data.max_dist_infront, data.nbr_veih_infront));
+        positionDansCategorie(data, data.veih_clother_infront, data.class_pos_infront), data.cat_clother_infront, data.max_dist_infront, data.nbr_veih_infront, data.catch_infront));
 }
 
 function fetchWarnCarBehind(data) {
     const active = data.warn_behind === "True";
     afficherAlerte(".car_behind", "car-warning-box-behind", active, active && messageTrafic(
-        positionDansCategorie(data, data.veih_clother_behind, data.class_pos_behind), data.cat_clother_behind, data.max_dist_behind, data.nbr_veih_behind));
+        positionDansCategorie(data, data.veih_clother_behind, data.class_pos_behind), data.cat_clother_behind, data.max_dist_behind, data.nbr_veih_behind, data.catch_behind));
 }
 
 // ----------------------- Display Flag --------------------------- //
@@ -366,7 +417,7 @@ async function fetchSectorTimes(data) {
         { name: "Sector 3", current: data.sector3, best: data.best_sector3 }
     ];
 
-    let html = "<table><tr><th>Secteur</th><th>Temps</th></tr>";
+    let html = "<table><tr><th>Sector</th><th>Time</th></tr>";
 
     sectors.forEach((s) => {
         // "-" : secteur pas encore chronométré
@@ -502,14 +553,15 @@ async function fetchLeaderboard(data) {
         <td>${esc(driver.place)}</td>
         <td>${esc(driver.name)}</td>
         <td>${esc(driver.category)}</td>
-        <td style="font-size: 12px">${esc(driver.vehicle)}</td>
+        <td title="${esc(driver.vehicle)}">${esc(driver.model || "-")}</td>
+        <td>${pneusRoues(driver.tyres, driver.tyreLife)}</td>
         <td>${esc(driver.laps)}</td>
         <td>${driver.place === 1 ? "-" : "+" + esc(driver.behind)}</td>
         <td>${driver.interval === "-" ? "-" : "+" + esc(driver.interval)}</td>
-        <td>${energieVirtuelle(driver.virtualEnergy)}</td>
         <td>${dernierTour(driver, meilleursParClasse)}</td>
         <td>${ecartJoueur(driver, data.driverName)}</td>
         <td>${tendanceEcart(driver)}</td>
+        <td>${energieVirtuelle(driver.virtualEnergy)}</td>
         `;
         tbody.appendChild(row);
     });
@@ -561,8 +613,8 @@ const lapChart = new Chart(ctx, {
     responsive: true,
     animation: false,
     scales: {
-        x: { title: { display: true, text: 'Tour' } },
-        y: { title: { display: true, text: 'Temps (s)' } }
+        x: { title: { display: true, text: 'Lap' } },
+        y: { title: { display: true, text: 'Time (s)' } }
     }
     }
 });
@@ -784,9 +836,13 @@ const carteCircuit = {
     officiel: null,              // tracé du jeu : {track: [[x, z]…], pit: [[[x, z]…]…]}
     versionOfficielle: null,
     chargement: false,
-    miroir: localStorage.getItem("mapFlip") === "1",
-    rotation: Number(localStorage.getItem("mapRotate") ?? 0) || 0,  // en quarts de tour
+    // Réglages en plus de l'orientation par défaut (déjà dans le bon sens)
+    miroir: localStorage.getItem("mapFlipV2") === "1",
+    rotation: Number(localStorage.getItem("mapRotateV2") ?? 0) || 0,  // en quarts de tour
 };
+// Anciens réglages (avant l'orientation par défaut) : ils la fausseraient
+localStorage.removeItem("mapFlip");
+localStorage.removeItem("mapRotate");
 
 function oublierTrace(circuit) {
     carteCircuit.circuit = circuit;
@@ -802,12 +858,12 @@ boutonMiroir?.classList.toggle("active-button", carteCircuit.miroir);
 boutonMiroir?.addEventListener("click", () => {
     carteCircuit.miroir = !carteCircuit.miroir;
     boutonMiroir.classList.toggle("active-button", carteCircuit.miroir);
-    localStorage.setItem("mapFlip", carteCircuit.miroir ? "1" : "0");
+    localStorage.setItem("mapFlipV2", carteCircuit.miroir ? "1" : "0");
     carteCircuit.fondAJour = false;
 });
 document.getElementById("map_rotate")?.addEventListener("click", () => {
     carteCircuit.rotation = (carteCircuit.rotation + 1) % 4;
-    localStorage.setItem("mapRotate", String(carteCircuit.rotation));
+    localStorage.setItem("mapRotateV2", String(carteCircuit.rotation));
     carteCircuit.fondAJour = false;
 });
 document.getElementById("map_reset")?.addEventListener("click", () => oublierTrace(carteCircuit.circuit));
@@ -848,7 +904,9 @@ function projection(largeur, hauteur) {
     const { miroir, rotation } = carteCircuit;
     const { min, max } = carteCircuit.officiel ? carteCircuit.boiteOfficielle : carteCircuit;
     const tourner = ([x, z]) => {
-        let p = [miroir ? -x : x, z];
+        // Vue de dessus dans le bon sens (miroir + quart de tour) : (x, z) → (-z, -x)
+        let p = [-z, -x];
+        if (miroir) p = [-p[0], p[1]];
         for (let i = 0; i < rotation; i++) p = [-p[1], p[0]];
         return p;
     };
@@ -999,6 +1057,19 @@ function updateTrackMap(data) {
     ctx.globalAlpha = 1;
 }
 
+// ----------------------- Session Data : export CSV --------------------------- //
+// Le serveur enregistre les tours en continu : le fichier contient tout depuis
+// le début de la séance, à n'importe quel moment.
+function telecharger(chemin) {
+    const lien = document.createElement("a");
+    lien.href = avecJeton(chemin);
+    document.body.appendChild(lien);
+    lien.click();
+    lien.remove();
+}
+document.getElementById("export_laps")?.addEventListener("click", () => telecharger("/export/laps.csv"));
+document.getElementById("export_cars")?.addEventListener("click", () => telecharger("/export/cars.csv"));
+
 // ----------------------- Session Data : relais et arrêts --------------------------- //
 // `strategy` : [{place, name, category, player, inPits, laps,
 //                stints: [{compound, start, laps, current}],
@@ -1015,6 +1086,53 @@ function gomme(nom) {
     if (n.includes("inter")) return { lettre: "I", classe: "tyre-inter" };
     if (n.includes("wet") || n.includes("rain")) return { lettre: "W", classe: "tyre-wet" };
     return { lettre: n[0].toUpperCase(), classe: "tyre-unknown" };
+}
+
+// Gommes des 4 roues en carré : avant en haut, gauche à gauche.
+// `pneus` : [AVG, AVD, ARG, ARD], noms de gomme ou null.
+// `vie` (facultatif) : vie restante en % de chaque pneu (100 = neuf), même ordre.
+const ROUES_COURTES = ["FL", "FR", "RL", "RR"];
+function pneusRoues(pneus, vie) {
+    if (!Array.isArray(pneus) || pneus.length !== 4) return "-";
+    const v = Array.isArray(vie) && vie.length === 4 ? vie : null;
+    const titre = pneus.map((p, i) =>
+        `${ROUES_COURTES[i]}: ${p ?? "unknown"}${v ? ` · ${v[i].toFixed(0)}% life` : ""}`).join("\n");
+    return `<span class="tyre-cell" title="${esc(titre)}"><span class="tyre-quad">${pneus.map(p => {
+        const g = gomme(p);
+        return `<span class="tyre-dot ${g.classe}">${g.lettre}</span>`;
+    }).join("")}</span>${v ? vieMoyenne(v) : ""}</span>`;
+}
+
+// Vie des pneus (100 % = neuf, 0 % = mort) : vert de 100 à 30 %, orange
+// de 30 à 20 %, rouge vif sous 20 %. Même code couleur partout (classement,
+// Tire Data, Session Data, vue mobile).
+function classeVie(vie) {
+    return vie >= 30 ? "life-ok" : vie >= 20 ? "life-mid" : "life-low";
+}
+
+// Vie moyenne des 4 pneus, colorée
+function vieMoyenne(vie) {
+    const m = vie.reduce((a, b) => a + b, 0) / vie.length;
+    return `<span class="tyre-life ${classeVie(m)}">${m.toFixed(0)}%</span>`;
+}
+
+// Gommes d'un relais ou d'un arrêt : une pastille si les 4 roues ont la même
+// gomme, sinon le carré des 4 roues. `petit` : version du tableau des arrêts.
+function pastilleGommes(nom, roues, petit = false) {
+    const connues = Array.isArray(roues) ? roues : [];
+    const differentes = connues.length === 4 && new Set(connues.map(r => r ?? "")).size > 1;
+    if (differentes) return pneusRoues(roues);
+    const g = gomme(nom ?? connues.find(Boolean));
+    return `<span class="tyre-badge ${petit ? "small " : ""}${g.classe}">${g.lettre}</span>`;
+}
+
+// Gomme qui donne sa couleur à la barre d'un relais : la plus montée
+function gommePrincipale(r) {
+    const roues = (Array.isArray(r.tyres) ? r.tyres : []).filter(Boolean);
+    if (roues.length === 0) return gomme(r.compound);
+    const compte = {};
+    for (const n of roues) compte[n] = (compte[n] ?? 0) + 1;
+    return gomme(Object.entries(compte).sort((a, b) => b[1] - a[1])[0][0]);
 }
 
 function nomCourt(nom) {
@@ -1053,7 +1171,7 @@ function fetchStrategy(data) {
         const arretsParTour = {};
         for (const a of v.stops) if (a.stationary >= 2) arretsParTour[a.lap] = a;
         const relais = v.stints.map((r, i) => {
-            const g = gomme(r.compound);
+            const g = gommePrincipale(r);
             const largeur = Math.max(0, r.laps) / toursMax * 100;
             const arret = i > 0 ? Object.values(arretsParTour).find(a => Math.abs(a.lap - r.start) <= 1) : null;
             const titre = `${r.compound ?? "Unknown tyres"} · ${r.laps} lap${r.laps > 1 ? "s" : ""}`
@@ -1062,7 +1180,7 @@ function fetchStrategy(data) {
                 ? `<span class="tyre-end ${g.classe}">${r.laps}</span>`
                 : (r.laps > 0 ? `<span class="stint-laps">${r.laps}</span>` : "");
             return `<div class="stint" style="flex-basis:${largeur}%" title="${esc(titre)}">
-                <span class="tyre-badge ${g.classe}">${g.lettre}</span>
+                ${pastilleGommes(r.compound, r.tyres)}
                 <div class="stint-bar ${g.classe}">${r.current ? "" : fin}</div>
                 ${r.current ? fin : ""}
             </div>`;
@@ -1075,6 +1193,7 @@ function fetchStrategy(data) {
                 ${v.inPits ? `<span class="strategy-pit">PIT</span>` : ""}
             </div>
             <div class="strategy-stints">${relais}</div>
+            ${Array.isArray(v.tyreLife) ? `<span class="strategy-life" title="${esc(v.tyreLife.map((w, i) => `${ROUES_COURTES[i]}: ${w.toFixed(0)}% life`).join("\n"))}">${vieMoyenne(v.tyreLife)}</span>` : ""}
         </div>`;
     }).join("");
 
@@ -1089,9 +1208,8 @@ function fetchStrategy(data) {
         <table class="incidents-table">
             <thead><tr><th>Lap</th><th>Driver</th><th>Pit lane</th><th>Stopped</th><th>Tyres</th></tr></thead>
             <tbody>${arrets.map(a => {
-                const avant = gomme(a.before), apres = gomme(a.after);
                 const pneus = a.stationary < 2 ? "Drive-through"
-                    : `<span class="tyre-badge small ${avant.classe}">${avant.lettre}</span> → <span class="tyre-badge small ${apres.classe}">${apres.lettre}</span>`;
+                    : `${pastilleGommes(a.before, a.beforeTyres, true)} → ${pastilleGommes(a.after, a.afterTyres, true)}`;
                 return `<tr${a.player ? ' class="incident-player"' : ""}>
                     <td>${esc(a.lap)}</td><td>${esc(a.name)}</td>
                     <td>${a.lane.toFixed(1)} s</td><td>${a.stationary.toFixed(1)} s</td><td>${pneus}</td></tr>`;
@@ -1502,7 +1620,7 @@ let chartForce = new Chart(ctxForce, {
                 min: -5,
                 max: 5,
                 grid: { color: 'rgba(255, 255, 255, 0.1)' },
-                title: { display: true, text: 'Latéral (G)' }
+                title: { display: true, text: 'Lateral (G)' }
             },
             y: {
                 min: -5,
@@ -2044,7 +2162,7 @@ function majChampCapacite(data) {
 
     if (champ.disabled !== enPiste) {
         champ.disabled = enPiste;
-        champ.title = enPiste ? "Valeur du jeu : modifiable seulement hors piste" : "";
+        champ.title = enPiste ? "Value from the game: editable only when not on track" : "";
     }
     if (enPiste && Number(champ.value) !== capacite) {
         champ.value = capacite;
@@ -2053,27 +2171,8 @@ function majChampCapacite(data) {
 }
 
 async function fetchTire_Data(data) {
-    updateDamageTire(data);
     updateTempTire(data);
-    updatePressTire(data);
-    updateFlatTire(data);
-}
-
-function updateDamageTire(data) {
-    const zoneMap = {
-    "average": { label: "Average Usure = ", value: (data.front_Left_Wear + data.front_Right_Wear + data.rear_Left_Wear + data.rear_Right_Wear) / 4 },
-    "front_Left_Wear": { label: "Front Left Tire Usure = ", value: data.front_Left_Wear },
-    "front_Right_Wear": { label: "Front Right Tire Usure = ", value: data.front_Right_Wear },
-    "rear_Left_Wear": { label: "Rear Left Tire Usure = ", value: data.rear_Left_Wear },
-    "rear_Right_Wear": { label: "Rear Right Tire Usure = ", value: data.rear_Right_Wear },
-    };
-
-    // rF2 donne la gomme *restante* (1 = pneu neuf) : l'usure vaut 1 - valeur.
-    Object.entries(zoneMap).forEach(([id, info]) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = `${info.label} ${((1 - info.value) * 100).toFixed(2)}%`;
-    });
+    updateEtatPneus(data);
 }
 
 // Températures des 4 pneus : surface et couche intérieure (intérieur, centre,
@@ -2091,39 +2190,37 @@ function updateTempTire(data) {
             <td>${nomsPneus[i]}</td>
             ${pneu.surface.map(cellule).join("")}
             ${pneu.inner.map(cellule).join("")}
-            ${cellule(pneu.carcass)}
+            ${cellule(pneu.carcass).replace("<td>", '<td class="temp-watch">')}
         </tr>`).join("");
 }
 
-function updatePressTire(data) {
-    // Le serveur convertit les kPa du jeu en psi (× 0,145).
-    const zone_press = {
-    "front_Left_Pressure": { label: "Front Left Tire Pressure (psi) = ", value: data.front_Left_Pressure },
-    "front_Right_Pressure": { label: "Front Right Tire Pressure (psi) = ", value: data.front_Right_Pressure },
-    "rear_Left_Pressure": { label: "Rear Left Tire Pressure (psi) = ", value: data.rear_Left_Pressure },
-    "rear_Right_Pressure": { label: "Rear Right Tire Pressure (psi) = ", value: data.rear_Right_Pressure },
-    };
+// Vie, pression et crevaison des 4 pneus : un tableau, une ligne par pneu.
+// rF2 donne la gomme *restante* (1 = pneu neuf) : vie = valeur × 100.
+const CLES_PNEUS = ["front_Left", "front_Right", "rear_Left", "rear_Right"];
 
-    Object.entries(zone_press).forEach(([id, info]) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = `${info.label} ${info.value.toFixed(2)}`;
+function updateEtatPneus(data) {
+    const tbody = document.getElementById("tireStatusBody");
+    if (!tbody) return;
+    const vies = CLES_PNEUS.map(c => typeof data[`${c}_Wear`] === "number" ? data[`${c}_Wear`] * 100 : null);
+    // Barre : ce qui reste du pneu (pleine = neuf)
+    const cellulesVie = (v) => v === null ? `<td>-</td><td></td>` : `
+        <td class="tire-status-num ${classeVie(v)}">${v.toFixed(1)} %</td>
+        <td><div class="tire-status-bar"><div class="${classeVie(v)}" style="width:${Math.max(0, Math.min(100, v))}%"></div></div></td>`;
+
+    const lignes = CLES_PNEUS.map((cle, i) => {
+        const pression = data[`${cle}_Pressure`];
+        const creve = data[`${cle}_Flat`] && data[`${cle}_Flat`] !== "Ok";
+        return `<tr${creve ? ' class="tire-status-flat"' : ""}>
+            <td>${nomsPneus[i]}</td>
+            ${cellulesVie(vies[i])}
+            <td class="tire-status-num">${typeof pression === "number" ? `${pression.toFixed(2)} psi` : "-"}</td>
+            <td>${creve ? "PUNCTURE" : `<span class="tire-status-ok">OK</span>`}</td>
+        </tr>`;
     });
-}
-
-function updateFlatTire(data) {
-    const zone_flat = {
-    "front_Left_Flat": { label: "Front Left Tire Flat = ", value: data.front_Left_Flat },
-    "front_Right_Flat": { label: "Front Right Tire Flat = ", value: data.front_Right_Flat },
-    "rear_Left_Flat": { label: "Rear Left Tire Flat = ", value: data.rear_Left_Flat },
-    "rear_Right_Flat": { label: "Rear Right Tire Flat = ", value: data.rear_Right_Flat },
-    };
-
-    Object.entries(zone_flat).forEach(([id, info]) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = `${info.label} ${info.value}`;
-    });
+    const connues = vies.filter(v => v !== null);
+    const moyenne = connues.length ? connues.reduce((a, b) => a + b, 0) / connues.length : null;
+    lignes.push(`<tr class="tire-status-average"><td>Average</td>${cellulesVie(moyenne)}<td></td><td></td></tr>`);
+    tbody.innerHTML = lignes.join("");
 }
 
 /* To add : switch of background image */

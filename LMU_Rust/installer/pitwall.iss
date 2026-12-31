@@ -3,7 +3,10 @@
 ; target\release\pitwall.exe et installer\cloudflared.exe avant.
 
 #define Nom "Pitwall LMU"
-#define Version "0.1.0"
+; Version : donnée par build-installer.ps1 (celle de Cargo.toml)
+#ifndef Version
+  #define Version "3.0.0"
+#endif
 
 [Setup]
 AppId={{6E3B1C52-8F4A-4D27-9B61-2C7A9E0F4D13}
@@ -27,7 +30,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\pitwall.exe
 
 [Languages]
-Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "..\target\release\pitwall.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -38,8 +41,8 @@ Source: "rFactor2SharedMemoryMapPlugin64.dll"; DestDir: "{app}"; Flags: ignoreve
 [Icons]
 Name: "{autodesktop}\{#Nom}"; Filename: "{app}\pitwall.exe"; WorkingDir: "{app}"
 Name: "{group}\{#Nom}"; Filename: "{app}\pitwall.exe"; WorkingDir: "{app}"
-Name: "{group}\{#Nom} - configurer le lien fixe"; Filename: "{app}\pitwall.exe"; Parameters: "--setup-tunnel"; WorkingDir: "{app}"
-Name: "{group}\Désinstaller {#Nom}"; Filename: "{uninstallexe}"
+Name: "{group}\{#Nom} - set up the fixed link"; Filename: "{app}\pitwall.exe"; Parameters: "--setup-tunnel"; WorkingDir: "{app}"
+Name: "{group}\Uninstall {#Nom}"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{app}\pitwall.exe"; Description: "Lancer {#Nom} maintenant"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\pitwall.exe"; Description: "Launch {#Nom} now"; Flags: postinstall nowait skipifsilent
