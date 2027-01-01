@@ -2207,19 +2207,37 @@ function updateEtatPneus(data) {
         <td class="tire-status-num ${classeVie(v)}">${v.toFixed(1)} %</td>
         <td><div class="tire-status-bar"><div class="${classeVie(v)}" style="width:${Math.max(0, Math.min(100, v))}%"></div></div></td>`;
 
+    // Perte moyenne par tour sur le relais en cours (serveur), et tours restants
+    // jusqu'à 0 % à ce rythme
+    const deg = data.tyreDegradation;
+    const parTour = Array.isArray(deg?.perLap) ? deg.perLap : null;
+    const dernierTour = Array.isArray(deg?.lastLap) ? deg.lastLap : null;
+    const cellulesDegradation = (i) => {
+        const p = parTour?.[i];
+        if (typeof p !== "number") return `<td class="tire-status-num">-</td><td class="tire-status-num">-</td>`;
+        const d = dernierTour?.[i];
+        const restants = p > 0 && vies[i] !== null ? Math.floor(vies[i] / p) : null;
+        return `<td class="tire-status-num" title="Average over the last ${deg.laps} lap${deg.laps > 1 ? "s" : ""} of this stint">
+                ${p.toFixed(2)} %${typeof d === "number" ? ` <span class="tire-status-last">(${d.toFixed(2)})</span>` : ""}</td>
+            <td class="tire-status-num">${restants === null ? "-" : restants}</td>`;
+    };
+
     const lignes = CLES_PNEUS.map((cle, i) => {
         const pression = data[`${cle}_Pressure`];
         const creve = data[`${cle}_Flat`] && data[`${cle}_Flat`] !== "Ok";
         return `<tr${creve ? ' class="tire-status-flat"' : ""}>
             <td>${nomsPneus[i]}</td>
             ${cellulesVie(vies[i])}
+            ${cellulesDegradation(i)}
             <td class="tire-status-num">${typeof pression === "number" ? `${pression.toFixed(2)} psi` : "-"}</td>
             <td>${creve ? "PUNCTURE" : `<span class="tire-status-ok">OK</span>`}</td>
         </tr>`;
     });
     const connues = vies.filter(v => v !== null);
     const moyenne = connues.length ? connues.reduce((a, b) => a + b, 0) / connues.length : null;
-    lignes.push(`<tr class="tire-status-average"><td>Average</td>${cellulesVie(moyenne)}<td></td><td></td></tr>`);
+    const moyenneParTour = parTour ? parTour.reduce((a, b) => a + b, 0) / parTour.length : null;
+    lignes.push(`<tr class="tire-status-average"><td>Average</td>${cellulesVie(moyenne)}
+        <td class="tire-status-num">${moyenneParTour === null ? "" : `${moyenneParTour.toFixed(2)} %`}</td><td></td><td></td><td></td></tr>`);
     tbody.innerHTML = lignes.join("");
 }
 

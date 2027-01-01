@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use serde_json::{Value, json};
+
 use crate::chrono::Chrono;
 use crate::donnees::Donnees;
 use crate::rf2::cbytestring;
@@ -163,6 +165,12 @@ impl Tours {
         };
     }
 
+    /// Dégradation de tes pneus sur le relais en cours (voir [`degradation_relais`]).
+    pub fn degradation(&self) -> Value {
+        let tours: Vec<(i16, [f64; 4], bool)> = self.tours.iter().map(|t| (t.numero, t.usure, t.stand)).collect();
+        degradation_relais(&tours)
+    }
+
     /// Tes tours, un par ligne.
     pub fn csv(&self) -> String {
         let mut sortie = String::from("\u{feff}");
@@ -253,9 +261,73 @@ fn hhmmss(t: f64) -> String {
     format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 60)
 }
 
+/// Remontée de vie (en points de %) au-delà de laquelle on considère que les
+/// pneus ont été changés (nouveau relais).
+const CHANGEMENT_PNEUS: f64 = 0.5;
+
+/// Perte moyenne de vie par tour de chaque pneu (AvG, AvD, ArG, ArD, en points
+/// de % par tour) sur le relais en cours : de tour en tour, en remontant
+/// jusqu'au dernier changement de pneus. Les tours avec passage au stand sont
+/// écartés (tour lent, pneus changés en route). `tours` : (numéro, vie restante
+/// en %, passage au stand) de chaque tour bouclé, dans l'ordre.
+/// Renvoie `{perLap, lastLap, laps}`, ou null sans au moins un tour mesuré.
+fn degradation_relais(tours: &[(i16, [f64; 4], bool)]) -> Value {
+    let mut somme = [0.0; 4];
+    let mut nombre = 0u32;
+    let mut dernier: Option<[f64; 4]> = None;
+    for paire in tours.windows(2).rev() {
+        let ((n0, vie0, _), (n1, vie1, stand)) = (paire[0], paire[1]);
+        // Pneus changés entre les deux : début du relais
+        if (0..4).any(|r| vie1[r] > vie0[r] + CHANGEMENT_PNEUS) {
+            break;
+        }
+        let ecart = i32::from(n1) - i32::from(n0);
+        if stand || ecart <= 0 {
+            continue;
+        }
+        let perte: [f64; 4] = std::array::from_fn(|r| (vie0[r] - vie1[r]) / f64::from(ecart));
+        dernier.get_or_insert(perte);
+        for r in 0..4 {
+            somme[r] += vie0[r] - vie1[r];
+        }
+        nombre += u32::try_from(ecart).unwrap_or(0);
+    }
+    if nombre == 0 {
+        return Value::Null;
+    }
+    let arrondi = |x: f64| (x * 100.0).round() / 100.0;
+    json!({
+        "perLap": somme.map(|s| arrondi(s / f64::from(nombre))),
+        "lastLap": dernier.map(|d| d.map(arrondi)),
+        "laps": nombre,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn degradation_par_roue() {
+        let t = |n: i16, v: [f64; 4], stand: bool| (n, v, stand);
+        let tours = [
+            t(1, [100.0, 100.0, 100.0, 100.0], false),
+            t(2, [98.0, 97.0, 99.0, 99.0], false),
+            t(3, [96.0, 94.0, 98.0, 98.0], false),
+            // Arrêt au stand, pneus neufs
+            t(4, [100.0, 100.0, 100.0, 100.0], true),
+            t(5, [98.5, 98.0, 99.5, 99.5], false),
+            t(6, [96.5, 96.0, 98.5, 98.5], false),
+        ];
+        let d = degradation_relais(&tours);
+        // Relais en cours : tours 5 et 6 seulement (la paire 4 → 5 compte, pas 3 → 4)
+        assert_eq!(d["laps"], json!(2));
+        assert_eq!(d["perLap"], json!([1.75, 2.0, 0.75, 0.75]));
+        assert_eq!(d["lastLap"], json!([2.0, 2.0, 1.0, 1.0]));
+        // Pas assez de tours
+        assert_eq!(degradation_relais(&tours[..1]), Value::Null);
+        assert_eq!(degradation_relais(&[]), Value::Null);
+    }
 
     #[test]
     fn formats() {

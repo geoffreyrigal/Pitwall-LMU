@@ -686,6 +686,8 @@ fn boucle_lecture(
                         api.incidents.as_ref().map_err(String::as_str),
                         &h.chrono,
                     );
+                    // Perte de vie moyenne par tour de chaque pneu (Tire Data)
+                    lent["tyreDegradation"] = h.tours.degradation();
                     // Le site recharge `/trackmap` quand ce numéro change
                     if api.trace.is_some() {
                         lent["trackMapVersion"] = api.version_trace.into();

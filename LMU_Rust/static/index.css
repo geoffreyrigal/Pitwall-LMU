@@ -1440,6 +1440,7 @@ input:disabled {
 .tire-status-bar { width: 160px; height: 8px; background: #4a4a4a; border-radius: 4px; overflow: hidden; }
 .tire-status-bar > div { height: 100%; background: currentColor; }
 .tire-status-ok { color: #777; }
+.tire-status-last { color: #888; font-weight: 400; font-size: 0.85em; }
 .tire-status-flat td { color: #ff5c5c; font-weight: 700; }
 .tire-status-average td { border-top: 1px solid #555 !important; color: #bbb; }
 
